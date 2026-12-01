@@ -1,0 +1,47 @@
+{
+  "manifest_version": 3,
+  "name": "betaU",
+  "version": "1.0.0",
+  "description": "romva.space Upwork scraper: saves Upwork jobs (title, description, pay, client) to your romva account, one at a time or by watching a search page.",
+  "permissions": ["alarms", "scripting", "storage", "tabs"],
+  "host_permissions": [
+    "https://www.upwork.com/*",
+    "https://romva.space/*",
+    "https://www.romva.space/*",
+    "http://localhost/*",
+    "http://127.0.0.1/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://www.upwork.com/*"],
+      "js": ["lib/upwork-parse.js", "content.js"],
+      "css": ["content.css"],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_title": "betaU: save Upwork jobs to romva",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "commands": {
+    "save-job": {
+      "suggested_key": { "default": "Alt+Shift+S" },
+      "description": "Save the Upwork job on this tab to romva"
+    }
+  }
+}
