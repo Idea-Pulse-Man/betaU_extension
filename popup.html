@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>betaU</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header>
+      <img src="icons/icon32.png" alt="" width="22" height="22" />
+      <strong>betaU</strong>
+      <span class="muted" id="version"></span>
+      <span class="spacer"></span>
+      <span class="muted" id="today"></span>
+    </header>
+
+    <!-- Signed out -->
+    <section id="signin" hidden>
+      <h2>Sign in to romva</h2>
+      <p class="muted">Use your romva account. It needs Upwork access.</p>
+      <form id="signin-form">
+        <label>Email <input id="email" type="email" autocomplete="email" required /></label>
+        <label>Password <input id="password" type="password" autocomplete="current-password" required /></label>
+        <details>
+          <summary>Server</summary>
+          <label>romva address <input id="server" type="url" placeholder="https://romva.space" /></label>
+        </details>
+        <button type="submit" id="signin-btn">Sign in</button>
+      </form>
+      <form id="mfa-form" hidden>
+        <p class="muted">Enter the 6-digit code from your authenticator app.</p>
+        <label>Code <input id="code" inputmode="numeric" maxlength="6" autocomplete="one-time-code" /></label>
+        <button type="submit">Sign in</button>
+      </form>
+      <p class="error" id="signin-error" hidden></p>
+    </section>
+
+    <!-- Signed in -->
+    <section id="main" hidden>
+      <div class="row">
+        <div class="grow">
+          <div id="who"></div>
+          <div class="muted small" id="level"></div>
+        </div>
+        <button class="link" id="signout">Sign out</button>
+      </div>
+
+      <div class="card" id="here"></div>
+
+      <div class="card" id="watching" hidden></div>
+
+      <div class="card" id="last" hidden></div>
+
+      <details class="card">
+        <summary>Watch settings</summary>
+        <label class="inline">Tabs at once
+          <select id="max-tabs">
+            <option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option>
+          </select>
+        </label>
+        <label class="inline">Reload the page every
+          <select id="reload">
+            <option value="5">5 min</option><option value="10">10 min</option><option value="15">15 min</option>
+            <option value="30">30 min</option><option value="60">60 min</option>
+          </select>
+        </label>
+        <p class="muted small">Fewer tabs and a slower reload are gentler on Upwork.</p>
+        <button class="link" id="forget-seen">Forget the jobs this Chrome has seen</button>
+      </details>
+
+      <div class="row">
+        <h3 class="grow">Activity</h3>
+        <button class="link" id="clear-log">Clear</button>
+      </div>
+      <ol id="log"></ol>
+
+      <a id="open-romva" href="#" target="_blank" rel="noreferrer">Open Upwork Jobs on romva</a>
+    </section>
+
+    <script src="popup.js"></script>
+  </body>
+</html>
