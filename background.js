@@ -14,6 +14,12 @@
  *
  * Seen jobs (saved, or deleted on romva) are kept in this Chrome, so a job is
  * not opened twice. State that must outlive the worker is in chrome.storage.
+ *
+ * - While a page is watched, romva hears from betaU every minute (POST
+ *   /api/upwork/watch), and once when the watch stops: a stop the user did not
+ *   ask for (the tab closed, signed out of Upwork) is a Telegram alert there.
+ * - ai.js: an AI asked in a new window, for a search the user started on romva.
+ *   Reading and saving jobs uses no AI.
  */
 importScripts('lib/upwork-parse.js', 'lib/filter.js');
 const P = self.BetaUParse;
@@ -338,6 +344,7 @@ async function startWatch(tabId) {
   await chrome.alarms.create(PUMP_ALARM, { periodInMinutes: 1 });
   const filters = F.summary(await currentFilter());
   await log('info', `Watching ${shortUrl(url)} (reloads every ${reloadMinutes} min). ${filters.length ? `Filters: ${filters.join(', ')}.` : 'No filters: every new job.'}`);
+  void watchBeat(true);
   await collect();
 }
 
@@ -355,6 +362,18 @@ async function saveFilter(filter) {
   await log('info', filters.length ? `Filters: ${filters.join(', ')}.` : 'Filters cleared: a watch saves every new job.');
 }
 
+/** romva hears from the watch: every minute while it watches, and once when it stops. Unreachable: the next minute tries again. */
+async function watchBeat(watching, reason = null, byUser = false) {
+  try {
+    await api('/api/upwork/watch', { method: 'POST', body: { watching, ...(reason ? { reason } : {}), ...(byUser ? { byUser: true } : {}) } });
+  } catch {
+    // romva unreachable, or signed out (romva says so itself then).
+  }
+}
+
+/** Stops the user asked for, or that are not a stop at all: no alert. */
+const QUIET_STOPS = ['stopped from the popup', 'another watch was started', 'signed out'];
+
 async function stopWatch(why = 'stopped') {
   const { watch, open } = await watchState();
   if (!watch) return;
@@ -364,6 +383,8 @@ async function stopWatch(why = 'stopped') {
   await chrome.tabs.update(watch.tabId, { autoDiscardable: true }).catch(() => undefined);
   await session.set({ watch: null, queue: [], open: {} });
   await log('info', `Stopped watching (${why}). ${watch.saved} saved.`);
+  // Signed out: romva refused the token, and tells the user itself.
+  if (why !== 'signed out') void watchBeat(false, why, QUIET_STOPS.includes(why));
 }
 
 const shortUrl = (url) => {
@@ -578,7 +599,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 });
 
+/** Upwork's sign-in page: the watch cannot go on. */
+const UPWORK_SIGN_IN = /^https:\/\/www\.upwork\.com\/(ab\/account-security\/login|nx\/login|login)\b/;
+
 chrome.tabs.onUpdated.addListener((tabId, change) => {
+  if (change.url && UPWORK_SIGN_IN.test(change.url)) {
+    void watchState().then((state) => {
+      if (state.watch?.tabId === tabId) void stopWatch('signed out of Upwork');
+    });
+  }
   if (change.status !== 'complete') return;
   void watchState().then((state) => {
     if (state.watch?.tabId === tabId) setTimeout(() => void collect(), 3000);
@@ -593,7 +622,10 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === PUMP_ALARM) void pump();
+  if (alarm.name === PUMP_ALARM) {
+    void pump();
+    void watchState().then((state) => state.watch && watchBeat(true));
+  }
   if (alarm.name === RELOAD_ALARM) {
     void watchState().then((state) => {
       if (!state.watch) return;
@@ -616,3 +648,6 @@ chrome.runtime.onInstalled.addListener(async () => {
   // 1.0.0 kept an email-and-password session: not used any more.
   if (!(await signedIn())) await local.set({ auth: null });
 });
+
+// An AI asked in a new window, for a search the user started on romva (it uses the helpers above).
+importScripts('ai.js');
