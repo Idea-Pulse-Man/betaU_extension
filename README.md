@@ -53,7 +53,7 @@ betaU remembers the jobs this Chrome has seen: saved ones, ones it could not rea
 sign in. It never opens those again, so a job you delete on romva stays deleted. **Forget the jobs this Chrome has
 seen** in Watch settings clears that list.
 
-The popup shows how many jobs were saved today, the watch's counts (saved, waiting, open, no match, failed), the last job with
+The side panel shows how many jobs were saved today, the watch's counts (saved, waiting, open, no match, failed), the last job with
 how many of its details were found (and which were not), and an activity log with **Clear**.
 
 ## How a job is read
@@ -125,7 +125,7 @@ node --test test/*.test.mjs
 | `romva-bridge.js` | On romva.space: says betaU is here and whose it is, passes a search's id on |
 | `lib/ai-ask.js`, `tools/sync-ai-ask.mjs` | Typing into an AI and reading its answer: altv's copy, made by the script |
 | `filters.html`, `filters.js`, `filters.css` | The Filters page |
-| `popup.html`, `popup.js`, `popup.css` | The popup |
+| `popup.html`, `popup.js`, `popup.css` | The side panel (the betaU icon opens it) |
 | `icons/` | Icons (`python icons/make_icons.py` draws them) |
 
 ## romva API used
