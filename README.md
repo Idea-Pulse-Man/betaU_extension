@@ -142,6 +142,11 @@ node --test test/*.test.mjs
 | `popup.html`, `popup.js`, `popup.css` | The side panel (the betaU icon opens it) |
 | `icons/` | Icons (`python icons/make_icons.py` draws them) |
 
+## Open on Upwork (1.4.1)
+
+romva's **Open on Upwork** buttons ask betaU (through `romva-bridge.js`) to open the job's page in a tab right behind
+romva's: romva keeps the focus. Only `https://www.upwork.com/` pages. Without betaU, the browser opens a usual new tab.
+
 ## romva API used
 
 `GET /api/upwork/token`, `GET /api/upwork/jobs/ids`, `POST /api/upwork/jobs`, `GET /api/upwork/ai-tasks/next`, `GET /api/upwork/ai-tasks/:id`,

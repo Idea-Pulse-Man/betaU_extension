@@ -639,6 +639,21 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   }
 });
 
+// romva's "Open on Upwork": the job's page in a tab right behind romva's, which keeps the focus.
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (!message || message.type !== 'betaU:open-tab') return false;
+  const url = String(message.url || '');
+  if (!/^https:\/\/www\.upwork\.com\//i.test(url)) {
+    sendResponse({ ok: false, error: 'Only Upwork pages.' });
+    return false;
+  }
+  const from = sender.tab;
+  chrome.tabs
+    .create({ url, active: false, ...(from ? { index: from.index + 1, openerTabId: from.id, windowId: from.windowId } : {}) })
+    .then(() => sendResponse({ ok: true }), (error) => sendResponse({ ok: false, error: error.message }));
+  return true;
+});
+
 chrome.commands.onCommand.addListener(async (command, tab) => {
   if (command !== 'save-job') return;
   const target = tab?.id ? tab : (await chrome.tabs.query({ active: true, currentWindow: true }))[0];
