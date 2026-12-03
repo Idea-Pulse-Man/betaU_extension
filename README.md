@@ -27,8 +27,8 @@ The romva address is `https://romva.space`. To use a local server, open **Server
 
 | What | How |
 |---|---|
-| Save one job | Open a job on Upwork (its own page, or the details panel of a search / Find Work page), then click the green **Save to romva** button at the bottom right, or press **Alt+Shift+S**, or use the popup |
-| Watch a page | Open an Upwork search or Find Work page → popup → **Watch this page**. betaU opens each job it has not seen, a few tabs at a time, saves it, closes it, and reloads the page every few minutes for new ones. **Stop watching** in the popup, or close that tab |
+| Save one job | Open a job on Upwork (its own page, or the details panel of a search / Find Work page), then click the green romva button (bottom left; drag it anywhere, the place is remembered), or press **Alt+Shift+S**, or use the side panel |
+| Watch a page | Open an Upwork search or Find Work page → side panel (click the betaU icon) → **Watch this page**. betaU opens each job it has not seen, a few tabs at a time, saves it, closes it, and reloads the page every few minutes for new ones. **Stop watching** in the side panel, or close that tab |
 | Filters | Popup → **Filters** → **Edit**. A watch saves only the jobs that match. **Search Upwork with these and watch** opens an Upwork search made from them and watches it |
 | Settings | Popup → **Watch settings**: tabs at once (1–5, default 1), reload every 5–60 minutes (default 10) |
 
@@ -53,7 +53,7 @@ betaU remembers the jobs this Chrome has seen: saved ones, ones it could not rea
 sign in. It never opens those again, so a job you delete on romva stays deleted. **Forget the jobs this Chrome has
 seen** in Watch settings clears that list.
 
-The popup shows how many jobs were saved today, the watch's counts (saved, waiting, open, no match, failed), the last job with
+The side panel shows how many jobs were saved today, the watch's counts (saved, waiting, open, no match, failed), the last job with
 how many of its details were found (and which were not), and an activity log with **Clear**.
 
 ## How a job is read
@@ -73,13 +73,13 @@ The company comes from Upwork's own data when it is there, else from the descrip
 ("Company: Acme", "At Acme, we…"). The industry and company size ("Sales & Marketing", "Small company (2-9 people)") are read only
 from what "About the client" shows. All are plain text rules: reading and saving jobs uses no AI and sends nothing to one.
 
-Upwork changes its pages from time to time. When the popup's last job says details were "Not found on the page",
+Upwork changes its pages from time to time. When the side panel's last job says details were "Not found on the page",
 those are the parts to update in `lib/upwork-parse.js` (and `readDom` in `content.js`).
 
 ## AI searches you start on romva
 
-On romva's Upwork Jobs, **Find LinkedIn** (and **Find contact info** with an AI) asks your preferred AI: ChatGPT, Gemini,
-Claude or DeepSeek. With your API key for that AI (Upwork → My profile), romva asks it itself. Without one, betaU asks it
+On romva's Upwork Jobs, **Find people** (and **Find contact info** with an AI) asks your preferred AI: ChatGPT, Gemini,
+Claude, DeepSeek or Grok. With your API key for that AI (Upwork → My profile), romva asks it itself. Without one, betaU asks it
 in a new window of this Chrome:
 
 1. The romva page gives betaU only the search's id (`romva-bridge.js`, on romva.space only).
@@ -89,6 +89,20 @@ in a new window of this Chrome:
    types the question and waits for the whole answer (`lib/ai-ask.js`).
 4. It hands the answer to romva (`POST /api/upwork/ai-tasks/:id/answer`) and closes the window. romva checks it. An answer
    that is not the JSON asked for is asked for once more, in a new chat.
+
+### The quick find (1.4.0)
+
+After each job is saved (a watch's too), romva finds the job poster and the company's CEO or founders without AI, then
+asks your quick-find AI (Gemini unless you chose another on My profile, or Off) at the **light** level. With that AI's key
+romva asks it itself; without one, the search waits for betaU. betaU takes it a few seconds after the save, and every
+minute (`GET /api/upwork/ai-tasks/next`), in a window that does not take the focus, with a light model: ChatGPT GPT-6 at
+low effort, Claude and DeepSeek without deep thinking; Gemini and Grok with their own default. A search you start on romva
+is deep (thinking on, high effort) and goes first: a quick find running then is stopped. When an AI is signed out (or wants
+a "verify you are human" check), quick finds wait 30 minutes; romva sends the Telegram alert once. A quick find not taken
+in 2 hours is given up.
+
+Every call says betaU's version (`X-BetaU-Version`): romva's study log notes the jobs where an AI found the client's
+name, company or website in the job's own text and these rules missed it, so the next betaU can find them without AI.
 
 One search at a time, 10 minutes at most. When the AI is signed out, or wants a "verify you are human" check, the window
 stays open: sign in there and search again. Sign in to your AIs in this Chrome first.
@@ -125,11 +139,11 @@ node --test test/*.test.mjs
 | `romva-bridge.js` | On romva.space: says betaU is here and whose it is, passes a search's id on |
 | `lib/ai-ask.js`, `tools/sync-ai-ask.mjs` | Typing into an AI and reading its answer: altv's copy, made by the script |
 | `filters.html`, `filters.js`, `filters.css` | The Filters page |
-| `popup.html`, `popup.js`, `popup.css` | The popup |
+| `popup.html`, `popup.js`, `popup.css` | The side panel (the betaU icon opens it) |
 | `icons/` | Icons (`python icons/make_icons.py` draws them) |
 
 ## romva API used
 
-`GET /api/upwork/token`, `GET /api/upwork/jobs/ids`, `POST /api/upwork/jobs`, `GET /api/upwork/ai-tasks/:id`,
+`GET /api/upwork/token`, `GET /api/upwork/jobs/ids`, `POST /api/upwork/jobs`, `GET /api/upwork/ai-tasks/next`, `GET /api/upwork/ai-tasks/:id`,
 `POST /api/upwork/ai-tasks/:id/answer`, `POST /api/upwork/ai-tasks/:id/failed` and `POST /api/upwork/watch`, each with
 `Authorization: Bearer rmu_…`. The token opens nothing else. See the backend README, section 6.13.

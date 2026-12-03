@@ -66,16 +66,12 @@ async function countSaved() {
   const key = todayKey();
   const next = { date: key, count: today.date === key ? (today.count || 0) + 1 : 1 };
   await local.set({ today: next });
-  await paintBadge(next.count);
+  await paintBadge();
 }
 
-async function paintBadge(count) {
-  if (count === undefined) {
-    const { today = {} } = await local.get({ today: {} });
-    count = today.date === todayKey() ? today.count || 0 : 0;
-  }
-  await chrome.action.setBadgeBackgroundColor({ color: '#14a800' });
-  await chrome.action.setBadgeText({ text: count ? String(count) : '' });
+/** No number on the toolbar icon (the user's choice): clears one an older version left. Today's count is in the side panel. */
+async function paintBadge() {
+  await chrome.action.setBadgeText({ text: '' });
 }
 
 // ------------------------------------------------------------------ seen jobs
@@ -126,7 +122,12 @@ async function request(server, token, path, { method = 'GET', body } = {}) {
   const res = await fetch(`${server}${path}`, {
     method,
     credentials: 'omit',
-    headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+    // The version: romva's study log compares betaU's rules with what an AI found.
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'X-BetaU-Version': chrome.runtime.getManifest().version,
+      ...(body ? { 'Content-Type': 'application/json' } : {}),
+    },
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = res.status === 204 ? null : await res.json().catch(() => null);
@@ -290,6 +291,8 @@ async function saveTab(tabId, source) {
   if (created) await countSaved();
   await local.set({ lastJob: { at: Date.now(), title: job.title, upworkId: job.upworkId, found, total, missing } });
   await log(created ? 'saved' : 'updated', `${created ? 'Saved' : 'Updated'}: ${job.title}`, { url: job.url, found, total });
+  // romva's quick find for this job, when it waits for betaU (no AI key): taken a moment later.
+  setTimeout(() => void takeNextTask(), 4000);
   return { job, created, found, total, missing };
 }
 
@@ -641,6 +644,9 @@ chrome.commands.onCommand.addListener(async (command, tab) => {
   const target = tab?.id ? tab : (await chrome.tabs.query({ active: true, currentWindow: true }))[0];
   if (target?.id && /upwork\.com/.test(target.url || '')) void saveFromUser(target.id);
 });
+
+// The toolbar icon opens betaU as Chrome's side panel (on the right), not a popup.
+chrome.sidePanel?.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => undefined);
 
 chrome.runtime.onStartup.addListener(() => void paintBadge());
 chrome.runtime.onInstalled.addListener(async () => {
