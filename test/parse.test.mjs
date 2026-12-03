@@ -214,3 +214,25 @@ test('the company, only where the description says it', () => {
   assert.equal(job.clientCompany, 'Acme');
   assert.equal(job.clientName, undefined);
 });
+
+test('reads the client’s industry and company size, when the page shows them', () => {
+  const panel = (...lines) =>
+    ['About the client', 'Payment method verified', 'Phone number verified', 'Rating is 5 out of 5.', '5.0', '5.00 of 11 reviews', 'CAN', 'Toronto 3:16 AM',
+      '21 jobs posted', '58% hire rate, 2 open jobs', '$15K total spent', '12 hires, 1 active', ...lines, 'Member since Nov 8, 2022', 'Activity on this job'].join('\n');
+  const read = (text) => {
+    const { clientIndustry = null, clientCompanySize = null } = P.fromText(text);
+    return [clientIndustry, clientCompanySize];
+  };
+  assert.deepEqual(read(panel('Sales & Marketing', 'Small company (2-9 people)')), ['Sales & Marketing', 'Small company (2-9 people)']);
+  assert.deepEqual(read(panel('Tech & IT', 'Large company (1,000+ people)')), ['Tech & IT', 'Large company (1,000+ people)']);
+  assert.deepEqual(read(panel('Individual client')), [null, 'Individual client']);
+  assert.deepEqual(read(panel('Health & Fitness')), ['Health & Fitness', null]);
+  assert.deepEqual(read(panel()), [null, null]);
+  // A new client: the place is not an industry.
+  assert.deepEqual(read('About the client\nPayment method not verified\nCanada\nToronto\n3:16 AM\nMember since Nov 8, 2022'), [null, null]);
+  // The description's own words do not count.
+  assert.deepEqual(read('We are a small company (2-9 people)\n' + panel()), [null, null]);
+  const job = P.merge({ upworkId: '~01abcdefgh', title: 'x' }, P.fromText(panel('Sales & Marketing', 'Small company (2-9 people)')));
+  assert.equal(job.clientIndustry, 'Sales & Marketing');
+  assert.equal(job.clientCompanySize, 'Small company (2-9 people)');
+});

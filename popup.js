@@ -12,6 +12,7 @@ const FIELD_NAMES = {
   clientHires: 'client hires', clientJobsPosted: 'client jobs posted', clientHireRate: 'client hire rate',
   clientPaymentVerified: 'payment verified', clientMemberSince: 'member since',
   clientName: 'client name', clientCompany: 'client company', clientAvgHourly: 'client average rate', clientHours: 'client hours',
+  clientIndustry: 'client industry', clientCompanySize: 'company size',
 };
 
 let status = null;
