@@ -8,12 +8,16 @@
  * - Watch a page: a search or Find Work page is picked from the popup. Its job
  *   links not seen before are opened a few tabs at a time, each is saved and
  *   closed, and the page is reloaded every few minutes for new ones.
+ * - Filters (lib/filter.js, the Filters page): a watch saves only the jobs that
+ *   match. A list card that says enough rules its job out unopened; any other
+ *   is opened and checked in full. Saving a job by hand ignores them.
  *
  * Seen jobs (saved, or deleted on romva) are kept in this Chrome, so a job is
  * not opened twice. State that must outlive the worker is in chrome.storage.
  */
-importScripts('lib/upwork-parse.js');
+importScripts('lib/upwork-parse.js', 'lib/filter.js');
 const P = self.BetaUParse;
+const F = self.BetaUFilter;
 
 const DEFAULTS = { server: 'https://romva.space', maxTabs: 1, reloadMinutes: 10 };
 const PUMP_ALARM = 'betaU-pump';
@@ -75,8 +79,11 @@ async function seenMap() {
   return seen;
 }
 
-async function markSeen(ids) {
-  const seen = await seenMap();
+const currentFilter = async () => F.normalize((await local.get({ filter: {} })).filter);
+
+/** Remembers jobs: `seen` for good, `unmatched` until the filters change. */
+async function markSeen(ids, where = 'seen') {
+  const { [where]: seen } = await local.get({ [where]: {} });
   const now = Date.now();
   for (const id of ids) seen[id] = now;
   const keys = Object.keys(seen);
@@ -84,7 +91,7 @@ async function markSeen(ids) {
     keys.sort((a, b) => seen[a] - seen[b]);
     for (const key of keys.slice(0, keys.length - SEEN_MAX)) delete seen[key];
   }
-  await local.set({ seen });
+  await local.set({ [where]: seen });
 }
 
 /** The jobs this account already has on romva count as seen too. */
@@ -250,6 +257,8 @@ async function saveTab(tabId, source) {
   const job = await readJob(tabId);
   const problem = P.problem(job);
   if (problem) throw new Error(problem);
+  const unmatched = source === 'watch' ? F.check(job, await currentFilter()) : null;
+  if (unmatched) return { job, unmatched };
   const { found, total, missing } = P.coverage(job);
   const result = await api('/api/upwork/jobs', { method: 'POST', body: { jobs: [{ ...job, source }] } });
   await markSeen([job.upworkId]);
@@ -283,7 +292,7 @@ async function saveFromUser(tabId) {
 // ------------------------------------------------------------------ watching a page
 
 /**
- * session: { watch: { tabId, windowId, url, startedAt, saved, failed },
+ * session: { watch: { tabId, windowId, url, startedAt, saved, failed, unmatched },
  *            queue: [{ id, url, title }], open: { [tabId]: { id, openedAt } }, lastOpenAt }
  */
 async function watchState() {
@@ -292,13 +301,15 @@ async function watchState() {
 
 async function startWatch(tabId) {
   const tab = await chrome.tabs.get(tabId);
-  if (!/^https:\/\/www\.upwork\.com\//.test(tab.url || '')) throw new Error('Open an Upwork search or Find Work page first.');
+  const url = tab.pendingUrl || tab.url || '';
+  if (!/^https:\/\/www\.upwork\.com\//.test(url)) throw new Error('Open an Upwork search or Find Work page first.');
   if (!(await signedIn())) throw new Error('Sign in first.');
+  await stopWatch('another watch was started');
   await syncSeenFromServer();
   // The token may just have been refused.
   if (!(await signedIn())) throw new Error('Signed out. Paste a new token.');
   await session.set({
-    watch: { tabId, windowId: tab.windowId, url: tab.url, startedAt: Date.now(), saved: 0, failed: 0 },
+    watch: { tabId, windowId: tab.windowId, url, startedAt: Date.now(), saved: 0, failed: 0, unmatched: 0 },
     queue: [],
     open: {},
     lastOpenAt: 0,
@@ -307,8 +318,23 @@ async function startWatch(tabId) {
   const { reloadMinutes } = await settings();
   await chrome.alarms.create(RELOAD_ALARM, { periodInMinutes: reloadMinutes });
   await chrome.alarms.create(PUMP_ALARM, { periodInMinutes: 1 });
-  await log('info', `Watching ${shortUrl(tab.url)} (reloads every ${reloadMinutes} min).`);
+  const filters = F.summary(await currentFilter());
+  await log('info', `Watching ${shortUrl(url)} (reloads every ${reloadMinutes} min). ${filters.length ? `Filters: ${filters.join(', ')}.` : 'No filters: every new job.'}`);
   await collect();
+}
+
+/** Opens an Upwork search made from the filters, and watches it. */
+async function watchSearch() {
+  if (!(await signedIn())) throw new Error('Sign in first.');
+  const tab = await chrome.tabs.create({ url: F.searchUrl(await currentFilter()), active: true });
+  await startWatch(tab.id);
+}
+
+async function saveFilter(filter) {
+  // Jobs the old filters left out get another look.
+  await local.set({ filter: F.normalize(filter), unmatched: {} });
+  const filters = F.summary(filter);
+  await log('info', filters.length ? `Filters: ${filters.join(', ')}.` : 'Filters cleared: a watch saves every new job.');
 }
 
 async function stopWatch(why = 'stopped') {
@@ -333,7 +359,7 @@ const shortUrl = (url) => {
 
 /** Reads the watched page's job links and queues the new ones. */
 async function collect() {
-  const { watch, queue, open } = await watchState();
+  const { watch } = await watchState();
   if (!watch) return;
   let cards = [];
   try {
@@ -341,19 +367,35 @@ async function collect() {
   } catch {
     return; // still loading; the page reports by itself once it has cards
   }
-  await enqueue(cards, { watch, queue, open });
+  await enqueue(cards);
 }
 
-async function enqueue(cards, state) {
-  const { watch, queue, open } = state || (await watchState());
-  if (!watch) return;
+let enqueueing = Promise.resolve();
+
+/** One list at a time: two reports of the same page must not queue a job twice. */
+function enqueue(cards) {
+  enqueueing = enqueueing.then(() => addToQueue(cards)).catch((error) => log('error', `Could not read the watched page: ${error.message}`));
+  return enqueueing;
+}
+
+async function addToQueue(cards) {
+  const { unmatched = {} } = await local.get({ unmatched: {} });
   const seen = await seenMap();
+  const filter = await currentFilter();
+  const { watch, queue, open } = await watchState();
+  if (!watch) return;
   const queued = new Set([...queue.map((q) => q.id), ...Object.values(open).map((o) => o.id)]);
-  const fresh = cards.filter((c) => c?.id && !seen[c.id] && !queued.has(c.id));
+  const fresh = cards.filter((c) => c?.id && !seen[c.id] && !unmatched[c.id] && !queued.has(c.id));
   if (!fresh.length) return;
-  await session.set({ queue: [...queue, ...fresh.map((c) => ({ id: c.id, url: P.jobUrl(c.id), title: c.title || '' }))] });
-  await log('info', `${fresh.length} new job${fresh.length === 1 ? '' : 's'} on the watched page.`);
-  await pump();
+  const matching = fresh.filter((c) => !F.check(c, filter, { card: true }));
+  const out = fresh.filter((c) => !matching.includes(c));
+  await session.set({
+    watch: { ...watch, unmatched: watch.unmatched + out.length },
+    queue: [...queue, ...matching.map((c) => ({ id: c.id, url: P.jobUrl(c.id), title: c.title || '' }))],
+  });
+  if (out.length) await markSeen(out.map((c) => c.id), 'unmatched');
+  await log('info', `${fresh.length} new job${fresh.length === 1 ? '' : 's'} on the watched page${out.length ? `, ${out.length} did not match your filters` : ''}.`);
+  void pump();
 }
 
 let pumping = false;
@@ -399,8 +441,12 @@ async function onJobTabReady(tabId) {
   try {
     // Give the page a moment to draw the client box and the activity.
     await new Promise((r) => setTimeout(r, 2500));
-    const { job } = await saveTab(tabId, 'watch');
-    await finishJobTab(tabId, null, job);
+    const { job, unmatched } = await saveTab(tabId, 'watch');
+    if (unmatched) {
+      await markSeen([job.upworkId], 'unmatched');
+      await log('info', `No match (${unmatched}): ${job.title}`, { url: job.url });
+    }
+    await finishJobTab(tabId, null, Boolean(unmatched));
   } catch (error) {
     await finishJobTab(tabId, error);
   } finally {
@@ -408,7 +454,7 @@ async function onJobTabReady(tabId) {
   }
 }
 
-async function finishJobTab(tabId, error, job) {
+async function finishJobTab(tabId, error, unmatched = false) {
   const state = await watchState();
   const info = state.open[tabId];
   if (!info) return;
@@ -417,6 +463,7 @@ async function finishJobTab(tabId, error, job) {
   const watch = state.watch ? { ...state.watch } : null;
   if (watch) {
     if (error) watch.failed += 1;
+    else if (unmatched) watch.unmatched += 1;
     else watch.saved += 1;
   }
   await session.set({ open, watch });
@@ -426,7 +473,6 @@ async function finishJobTab(tabId, error, job) {
     await log('error', `Skipped ${info.id}: ${error.message}`, { url: P.jobUrl(info.id) });
   }
   chrome.tabs.remove(tabId).catch(() => undefined);
-  void job;
   void pump();
 }
 
@@ -443,7 +489,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     case 'betaU:cards-changed':
       if (sender.tab?.id) {
         watchState().then((state) => {
-          if (state.watch?.tabId === sender.tab.id) void enqueue(message.cards, state);
+          if (state.watch?.tabId === sender.tab.id) void enqueue(message.cards);
         });
       }
       return false;
@@ -456,6 +502,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return reply(signOut().then(() => ({ ok: true })));
     case 'betaU:watch-start':
       return reply(startWatch(message.tabId).then(() => ({ ok: true })));
+    case 'betaU:watch-search':
+      return reply(watchSearch().then(() => ({ ok: true })));
+    case 'betaU:filter-save':
+      return reply(
+        (async () => {
+          await saveFilter(message.filter);
+          if (message.watch) await watchSearch();
+          else void collect();
+          return { ok: true };
+        })(),
+      );
     case 'betaU:watch-stop':
       return reply(stopWatch('stopped from the popup').then(() => ({ ok: true })));
     case 'betaU:status':
@@ -465,13 +522,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             signedIn(),
             watchState(),
             settings(),
-            local.get({ today: {}, lastJob: null, log: [], authError: null }),
+            local.get({ today: {}, lastJob: null, log: [], authError: null, filter: {} }),
           ]);
           return {
             user: auth?.user || null,
             token: auth ? { label: auth.label, expiresAt: auth.expiresAt } : null,
             authError: stored.authError,
             settings: s,
+            filters: F.summary(stored.filter),
             watch: watch.watch,
             queued: watch.queue.length,
             opened: Object.keys(watch.open).length,

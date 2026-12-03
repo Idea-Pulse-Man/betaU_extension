@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>betaU filters</title>
+    <link rel="icon" href="icons/icon32.png" />
+    <link rel="stylesheet" href="popup.css" />
+    <link rel="stylesheet" href="filters.css" />
+  </head>
+  <body>
+    <header>
+      <img src="icons/icon32.png" alt="" width="26" height="26" />
+      <strong>Filters</strong>
+      <span class="muted">A watch saves only the jobs that match all of these.</span>
+    </header>
+
+    <div class="card" id="chosen"></div>
+
+    <form id="form"></form>
+
+    <footer>
+      <button type="submit" form="form" id="save">Save filters</button>
+      <button type="button" class="secondary" id="watch">Save and watch on Upwork</button>
+      <button type="button" class="link" id="clear">Clear all</button>
+      <span id="message" role="status"></span>
+    </footer>
+
+    <script src="lib/filter.js"></script>
+    <script src="filters.js"></script>
+  </body>
+</html>

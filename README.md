@@ -29,15 +29,31 @@ The romva address is `https://romva.space`. To use a local server, open **Server
 |---|---|
 | Save one job | Open a job on Upwork (its own page, or the details panel of a search / Find Work page), then click the green **Save to romva** button at the bottom right, or press **Alt+Shift+S**, or use the popup |
 | Watch a page | Open an Upwork search or Find Work page → popup → **Watch this page**. betaU opens each job it has not seen, a few tabs at a time, saves it, closes it, and reloads the page every few minutes for new ones. **Stop watching** in the popup, or close that tab |
+| Filters | Popup → **Filters** → **Edit**. A watch saves only the jobs that match. **Search Upwork with these and watch** opens an Upwork search made from them and watches it |
 | Settings | Popup → **Watch settings**: tabs at once (1–5, default 1), reload every 5–60 minutes (default 10) |
 
 A job saved again is updated on romva. Its status and notes there are kept.
+
+### Filters
+
+Keywords (any of / none of), job terms (hourly or fixed, pay, period, hours, experience), client details (payment
+verified, review score, reviews, spend, hires, hire rate, country), freelancer location, and competition and time
+(proposals, posted time, Connects). A job must match every option chosen.
+
+- A job is checked on the list first. When its card already rules it out, it is not opened. Otherwise it is opened and
+  checked in full before it is saved.
+- A detail the job does not state does not rule it out. Two switches differ: jobs that show no pay (kept unless
+  switched off), and new clients with no reviews, hires or spend (left out by any client minimum unless switched on).
+- Jobs that did not match are not opened again until the filters are saved again; then they get another look.
+- Saving a job by hand ignores the filters.
+- The Upwork search carries only the options Upwork has itself (`searchUrl` in `lib/filter.js`); the rest are checked
+  by betaU.
 
 betaU remembers the jobs this Chrome has seen: saved ones, ones it could not read, and ones already on romva when you
 sign in. It never opens those again, so a job you delete on romva stays deleted. **Forget the jobs this Chrome has
 seen** in Watch settings clears that list.
 
-The popup shows how many jobs were saved today, the watch's counts (saved, waiting, open, skipped), the last job with
+The popup shows how many jobs were saved today, the watch's counts (saved, waiting, open, no match, failed), the last job with
 how many of its details were found (and which were not), and an activity log with **Clear**.
 
 ## How a job is read
@@ -65,6 +81,8 @@ node --test test/*.test.mjs
 | `background.js` | Sign-in with a token, saving a job, watching a page |
 | `content.js`, `content.css` | On upwork.com: the Save button, the job's visible details, a page's job links |
 | `lib/upwork-parse.js` | Reading a job from Upwork's data and from its text; shared by both |
+| `lib/filter.js` | The filter options, checking a job against them, and the Upwork search link |
+| `filters.html`, `filters.js`, `filters.css` | The Filters page |
 | `popup.html`, `popup.js`, `popup.css` | The popup |
 | `icons/` | Icons (`python icons/make_icons.py` draws them) |
 

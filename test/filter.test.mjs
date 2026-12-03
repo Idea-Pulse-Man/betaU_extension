@@ -1,0 +1,124 @@
+// node --test test/*.test.mjs   (no dependencies)
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import '../lib/upwork-parse.js';
+import '../lib/filter.js';
+
+const P = globalThis.BetaUParse;
+const F = globalThis.BetaUFilter;
+const NOW = Date.parse('2026-12-02T12:00:00Z');
+
+const JOB = {
+  title: 'Senior React Developer', description: 'Build a JavaScript app with Node.js.', skills: ['React', 'C++'],
+  payType: 'hourly', hourlyMin: 20, hourlyMax: 40, duration: '3 to 6 months', workload: 'More than 30 hrs/week',
+  experienceLevel: 'Expert', locationLimit: 'U.S. only', proposals: '10 to 15', connects: 16,
+  postedAt: new Date(NOW - 2 * 3_600_000).toISOString(), clientCountry: 'United States', clientRating: 4.7,
+  clientReviews: 20, clientSpent: 5000, clientHires: 12, clientHireRate: 60, clientPaymentVerified: true,
+};
+const ok = (filter, over = {}, options = {}) => F.check({ ...JOB, ...over }, filter, { now: NOW, ...options }) === null;
+
+test('no filter: everything matches', () => {
+  assert.ok(ok({}));
+  assert.ok(F.check({ title: 'x' }, undefined) === null);
+  assert.deepEqual(F.summary({}), []);
+});
+
+test('keywords are whole words', () => {
+  assert.ok(ok({ include: 'python, react' }));
+  assert.ok(ok({ include: 'node.js' }));
+  assert.ok(ok({ include: 'c++' }));
+  assert.ok(!ok({ include: 'java' }));
+  assert.ok(!ok({ include: 'c' }));
+  assert.ok(!ok({ exclude: 'REACT' }));
+  assert.ok(ok({ exclude: 'java' }));
+});
+
+test('job terms', () => {
+  assert.ok(ok({ minHourly: 40 }));
+  assert.ok(!ok({ minHourly: 41 }));
+  assert.ok(!ok({ payTypes: ['fixed'] }));
+  const fixed = { payType: 'fixed', fixedBudget: 500, hourlyMin: null, hourlyMax: null };
+  assert.ok(ok({ minHourly: 100, minFixed: 500 }, fixed));
+  assert.ok(!ok({ minFixed: 501 }, fixed));
+  assert.ok(!ok({ maxFixed: 499 }, fixed));
+  const none = { hourlyMin: null, hourlyMax: null };
+  assert.ok(ok({ minHourly: 50 }, none));
+  assert.ok(!ok({ noPay: false }, none));
+  assert.ok(!ok({ durations: ['lt1', '1to3'] }));
+  assert.ok(ok({ durations: ['3to6'] }));
+  assert.ok(ok({ durations: ['lt1'] }, { duration: null }));
+  assert.ok(!ok({ workloads: ['lt30'] }));
+  assert.ok(!ok({ levels: ['entry', 'intermediate'] }));
+});
+
+test('the client; a new client only when asked for', () => {
+  assert.ok(ok({ verified: true, minRating: 4.5, minReviews: 20, minSpent: 5000, minHires: 12, minHireRate: 60 }));
+  assert.ok(!ok({ verified: true }, { clientPaymentVerified: false }));
+  for (const f of [{ minRating: 4.8 }, { minReviews: 21 }, { minSpent: 5001 }, { minHires: 13 }, { minHireRate: 61 }]) assert.ok(!ok(f));
+  const fresh = { clientRating: null, clientReviews: null, clientSpent: null, clientHires: null, clientHireRate: null };
+  assert.ok(!ok({ minSpent: 1 }, fresh));
+  assert.ok(ok({ minSpent: 1, newClients: true }, fresh));
+  assert.ok(ok({ minHireRate: 50 }, { clientHireRate: null }));
+  assert.ok(ok({ countries: 'usa, Canada' }));
+  assert.ok(!ok({ countries: 'Canada' }));
+  assert.ok(!ok({ notCountries: 'US' }));
+});
+
+test('location, competition and time', () => {
+  assert.ok(!ok({ myCountry: 'Japan' }));
+  assert.ok(ok({ myCountry: 'USA' }));
+  assert.ok(ok({ myCountry: 'Japan' }, { locationLimit: 'Worldwide' }));
+  assert.ok(ok({ myCountry: 'Japan' }, { locationLimit: null }));
+  assert.ok(!ok({ maxProposals: '10' }));
+  assert.ok(ok({ maxProposals: '15' }));
+  assert.ok(!ok({ maxProposals: '50' }, { proposals: '50+' }));
+  assert.ok(!ok({ postedWithin: '1' }));
+  assert.ok(ok({ postedWithin: '3' }));
+  assert.ok(!ok({ maxConnects: 15 }));
+});
+
+test('a list card: read, and ruled out only by what it states', () => {
+  const card = P.fromCard(`Posted 6 minutes ago
+Senior Full Stack Developer (Client-Facing)
+Hourly: $25.00 - $47.00
+Intermediate
+Est. time: More than 6 months, 30+ hrs/week
+We pay Hourly for expert work. Expert needed.
+Payment verified
+Rating is 4.9 out of 5.
+$100K+ spent
+United States
+Proposals: 5 to 10`, NOW);
+  assert.deepEqual(card, {
+    payType: 'hourly', hourlyMin: 25, hourlyMax: 47, experienceLevel: 'Intermediate', duration: 'More than 6 months',
+    workload: '30+ hrs/week', postedAt: new Date(NOW - 360_000).toISOString(), clientPaymentVerified: true,
+    clientRating: 4.9, clientSpent: 100000, proposals: '5 to 10',
+  });
+  const fixed = P.fromCard('Posted yesterday\nFix my site\nFixed price\nEntry Level\nEst. budget: $1,500.00\nPayment unverified\n$0 spent', NOW);
+  assert.equal(fixed.payType, 'fixed');
+  assert.equal(fixed.fixedBudget, 1500);
+  assert.equal(fixed.experienceLevel, 'Entry level');
+  assert.equal(fixed.clientPaymentVerified, false);
+
+  const onCard = (f, c = card) => F.check({ title: 'T', ...c }, f, { card: true, now: NOW }) === null;
+  assert.ok(!onCard({ minHourly: 50 }));
+  assert.ok(!onCard({ minFixed: 2000 }, fixed));
+  assert.ok(!onCard({ levels: ['expert'] }));
+  // Not on the card: decided once the job is open.
+  assert.ok(onCard({ include: 'python', countries: 'Canada', minHires: 5, noPay: false, newClients: false }));
+  assert.ok(onCard({ minSpent: 1000, minRating: 4 }, {}));
+});
+
+test('normalize, summary and the Upwork search', () => {
+  assert.deepEqual(F.normalize({ payTypes: ['hourly', 'fixed'] }).payTypes, []);
+  assert.equal(F.normalize({ minRating: '9' }).minRating, 5);
+  assert.equal(F.normalize({ minSpent: '' }).minSpent, null);
+  assert.deepEqual(F.normalize(F.normalize({ include: 'a, b,,a' })).include, ['a', 'b']);
+  assert.deepEqual(F.summary({ include: 'react', minHourly: 30, verified: true }), ['has react', '$30+/hr', 'payment verified']);
+  const url = new URL(F.searchUrl({ include: 'react, web scraping', payTypes: ['hourly'], levels: ['expert'], verified: true, maxProposals: '10' }));
+  assert.equal(url.pathname, '/nx/search/jobs/');
+  assert.equal(url.searchParams.get('q'), 'react OR "web scraping"');
+  assert.equal(url.searchParams.get('t'), '0');
+  assert.equal(url.searchParams.get('proposals'), '0-4,5-9');
+  assert.equal(url.searchParams.get('sort'), 'recency');
+});
