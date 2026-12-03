@@ -642,6 +642,9 @@ chrome.commands.onCommand.addListener(async (command, tab) => {
   if (target?.id && /upwork\.com/.test(target.url || '')) void saveFromUser(target.id);
 });
 
+// The toolbar icon opens betaU as Chrome's side panel (on the right), not a popup.
+chrome.sidePanel?.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => undefined);
+
 chrome.runtime.onStartup.addListener(() => void paintBadge());
 chrome.runtime.onInstalled.addListener(async () => {
   void paintBadge();

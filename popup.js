@@ -211,3 +211,12 @@ render();
 setInterval(() => {
   if (!$('main').hidden) void render();
 }, 3000);
+
+// The side panel stays open: show the tab the user moves to, or the page a tab goes to, right away.
+const followTab = () => {
+  if (!$('main').hidden) void render();
+};
+chrome.tabs.onActivated.addListener(followTab);
+chrome.tabs.onUpdated.addListener((_id, change, tab) => {
+  if (tab.active && (change.url || change.status === 'complete')) followTab();
+});

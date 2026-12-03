@@ -27,8 +27,8 @@ The romva address is `https://romva.space`. To use a local server, open **Server
 
 | What | How |
 |---|---|
-| Save one job | Open a job on Upwork (its own page, or the details panel of a search / Find Work page), then click the green romva button (bottom left; drag it anywhere, the place is remembered), or press **Alt+Shift+S**, or use the popup |
-| Watch a page | Open an Upwork search or Find Work page → popup → **Watch this page**. betaU opens each job it has not seen, a few tabs at a time, saves it, closes it, and reloads the page every few minutes for new ones. **Stop watching** in the popup, or close that tab |
+| Save one job | Open a job on Upwork (its own page, or the details panel of a search / Find Work page), then click the green romva button (bottom left; drag it anywhere, the place is remembered), or press **Alt+Shift+S**, or use the side panel |
+| Watch a page | Open an Upwork search or Find Work page → side panel (click the betaU icon) → **Watch this page**. betaU opens each job it has not seen, a few tabs at a time, saves it, closes it, and reloads the page every few minutes for new ones. **Stop watching** in the side panel, or close that tab |
 | Filters | Popup → **Filters** → **Edit**. A watch saves only the jobs that match. **Search Upwork with these and watch** opens an Upwork search made from them and watches it |
 | Settings | Popup → **Watch settings**: tabs at once (1–5, default 1), reload every 5–60 minutes (default 10) |
 
@@ -73,7 +73,7 @@ The company comes from Upwork's own data when it is there, else from the descrip
 ("Company: Acme", "At Acme, we…"). The industry and company size ("Sales & Marketing", "Small company (2-9 people)") are read only
 from what "About the client" shows. All are plain text rules: reading and saving jobs uses no AI and sends nothing to one.
 
-Upwork changes its pages from time to time. When the popup's last job says details were "Not found on the page",
+Upwork changes its pages from time to time. When the side panel's last job says details were "Not found on the page",
 those are the parts to update in `lib/upwork-parse.js` (and `readDom` in `content.js`).
 
 ## AI searches you start on romva
