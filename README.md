@@ -67,6 +67,8 @@ Two sources, merged in `lib/upwork-parse.js`:
 Upwork does not show the client's name. It is taken from "Client's recent history": the first name most freelancers use
 in their reviews ("Allan is one of the best clients…"). What the client wrote ("To freelancer: …") is left out, so a
 freelancer's name is not taken. When no review names the client clearly, the name stays empty.
+Before a job is saved, every review is opened first (`lib/reviews.js`): "View more" is pressed until no more come, for up
+to 20 seconds. Only buttons in "Client's recent history" are pressed. A watch does this only for jobs that match the filters.
 The company comes from Upwork's own data when it is there, else from the description when it says it outright
 ("Company: Acme", "At Acme, we…"). The industry and company size ("Sales & Marketing", "Small company (2-9 people)") are read only
 from what "About the client" shows. All are plain text rules: betaU uses no AI and sends nothing to one.

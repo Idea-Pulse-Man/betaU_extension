@@ -231,7 +231,7 @@ async function readJob(tabId) {
     fromPage = await chrome.tabs.sendMessage(tabId, { type: 'betaU:read' });
   } catch {
     // The content script is not there yet (a tab opened before betaU was loaded).
-    await chrome.scripting.executeScript({ target: { tabId }, files: ['lib/upwork-parse.js', 'content.js'] });
+    await chrome.scripting.executeScript({ target: { tabId }, files: ['lib/upwork-parse.js', 'lib/reviews.js', 'content.js'] });
     fromPage = await chrome.tabs.sendMessage(tabId, { type: 'betaU:read' });
   }
   let state = null;
@@ -253,12 +253,30 @@ async function readJob(tabId) {
   return job;
 }
 
+/**
+ * The job again, with all of the client's reviews opened ("View more"): the
+ * client's name may only be in an older one. The first reading stays when that
+ * does not work, or the tab shows another job by then.
+ */
+async function withAllReviews(tabId, job) {
+  try {
+    const opened = await chrome.tabs.sendMessage(tabId, { type: 'betaU:reviews' });
+    if (!opened) return job;
+    if (opened.left) await log('info', `Some reviews stayed hidden under "View more": ${job.title}`, { url: job.url });
+    const full = await readJob(tabId);
+    return full.upworkId === job.upworkId && !P.problem(full) ? full : job;
+  } catch {
+    return job;
+  }
+}
+
 async function saveTab(tabId, source) {
-  const job = await readJob(tabId);
+  let job = await readJob(tabId);
   const problem = P.problem(job);
   if (problem) throw new Error(problem);
   const unmatched = source === 'watch' ? F.check(job, await currentFilter()) : null;
   if (unmatched) return { job, unmatched };
+  job = await withAllReviews(tabId, job);
   const { found, total, missing } = P.coverage(job);
   const result = await api('/api/upwork/jobs', { method: 'POST', body: { jobs: [{ ...job, source }] } });
   await markSeen([job.upworkId]);
