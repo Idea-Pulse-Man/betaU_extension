@@ -64,6 +64,13 @@ Two sources, merged in `lib/upwork-parse.js`:
 2. The page's visible text ("Proposals: 10 to 15", "$45.00 - $70.00 Hourly", "Payment method verified", ...) and a
    few page elements (title, description, skills, client country), read by `content.js`.
 
+Upwork does not show the client's name. It is taken from "Client's recent history": the first name most freelancers use
+in their reviews ("Allan is one of the best clients…"). What the client wrote ("To freelancer: …") is left out, so a
+freelancer's name is not taken. When no review names the client clearly, the name stays empty.
+The company comes from Upwork's own data when it is there, else from the description when it says it outright
+("Company: Acme", "At Acme, we…"). The industry and company size ("Sales & Marketing", "Small company (2-9 people)") are read only
+from what "About the client" shows. All are plain text rules: betaU uses no AI and sends nothing to one.
+
 Upwork changes its pages from time to time. When the popup's last job says details were "Not found on the page",
 those are the parts to update in `lib/upwork-parse.js` (and `readDom` in `content.js`).
 
