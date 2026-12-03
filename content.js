@@ -95,6 +95,13 @@
     return { upworkId: v.id, panel: v.panel, dom: readDom(root, v.panel), text: visible };
   }
 
+  /** Opens every review of the client ("View more"), so the next read has them all. */
+  async function openReviews() {
+    const v = view();
+    if (v.kind !== 'job') return { pressed: 0, left: false };
+    return globalThis.BetaUReviews.openAll(v.panel ? jobRoot(true) : document.body);
+  }
+
   // ---------------------------------------------------------------- a list of jobs
 
   function cards() {
@@ -216,6 +223,10 @@
     if (message?.type === 'betaU:read') {
       sendResponse(read());
       return false;
+    }
+    if (message?.type === 'betaU:reviews') {
+      openReviews().then(sendResponse, () => sendResponse(null));
+      return true;
     }
     if (message?.type === 'betaU:cards') {
       sendResponse(cards());

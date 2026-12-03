@@ -236,3 +236,17 @@ test('reads the client’s industry and company size, when the page shows them',
   assert.equal(job.clientIndustry, 'Sales & Marketing');
   assert.equal(job.clientCompanySize, 'Small company (2-9 people)');
 });
+
+test('the client’s name after a longer thank you', () => {
+  const name = (review) =>
+    P.fromText(
+      ['Client’s recent history (2)', 'Canoevents and Machika', 'Rating is 5 out of 5.', '5.0', review, 'To freelancer: Neha S.', 'Rating is 5 out of 5.', '5.0',
+        'Great job neha, understood the outcome and completed', 'Oct 2018 - Jan 2019', '33 hrs @ $15.00/hr', 'Billed: $490.00'].join('\n'),
+    ).clientName ?? null;
+  assert.equal(name('Thank you so much for the opportunity, Felipe. It was wonderful working with you.'), 'Felipe');
+  assert.equal(name('Thanks for everything, Maria!'), 'Maria');
+  assert.equal(name('Thanks again for the work, Felipe'), 'Felipe');
+  assert.equal(name('Thank you so much for the opportunity. It was wonderful.'), null);
+  assert.equal(name('Thanks for the project, Looking forward to more.'), null);
+  assert.equal(name('Thanks for the great job, Neha.'), null);
+});

@@ -67,12 +67,43 @@ Two sources, merged in `lib/upwork-parse.js`:
 Upwork does not show the client's name. It is taken from "Client's recent history": the first name most freelancers use
 in their reviews ("Allan is one of the best clients…"). What the client wrote ("To freelancer: …") is left out, so a
 freelancer's name is not taken. When no review names the client clearly, the name stays empty.
+Before a job is saved, every review is opened first (`lib/reviews.js`): "View more" is pressed until no more come, for up
+to 20 seconds. Only buttons in "Client's recent history" are pressed. A watch does this only for jobs that match the filters.
 The company comes from Upwork's own data when it is there, else from the description when it says it outright
 ("Company: Acme", "At Acme, we…"). The industry and company size ("Sales & Marketing", "Small company (2-9 people)") are read only
-from what "About the client" shows. All are plain text rules: betaU uses no AI and sends nothing to one.
+from what "About the client" shows. All are plain text rules: reading and saving jobs uses no AI and sends nothing to one.
 
 Upwork changes its pages from time to time. When the popup's last job says details were "Not found on the page",
 those are the parts to update in `lib/upwork-parse.js` (and `readDom` in `content.js`).
+
+## AI searches you start on romva
+
+On romva's Upwork Jobs, **Find LinkedIn** (and **Find contact info** with an AI) asks your preferred AI: ChatGPT, Gemini,
+Claude or DeepSeek. With your API key for that AI (Upwork → My profile), romva asks it itself. Without one, betaU asks it
+in a new window of this Chrome:
+
+1. The romva page gives betaU only the search's id (`romva-bridge.js`, on romva.space only).
+2. betaU reads the question from romva with its own token (`GET /api/upwork/ai-tasks/:id`): only searches of the account
+   it is signed in as. A romva page signed in as someone else is told so, and nothing is asked.
+3. It opens the AI in a new window, with web search on where it can be (ChatGPT's search hint, DeepSeek's Search switch),
+   types the question and waits for the whole answer (`lib/ai-ask.js`).
+4. It hands the answer to romva (`POST /api/upwork/ai-tasks/:id/answer`) and closes the window. romva checks it. An answer
+   that is not the JSON asked for is asked for once more, in a new chat.
+
+One search at a time, 10 minutes at most. When the AI is signed out, or wants a "verify you are human" check, the window
+stays open: sign in there and search again. Sign in to your AIs in this Chrome first.
+
+`lib/ai-ask.js` is altv's `ai-ask.js` with betaU's own message names. After altv's changes, make it again with
+`node tools/sync-ai-ask.mjs`; never edit it by hand.
+
+OpenAI's terms list automatically extracting ChatGPT's answers as not allowed, so the account could be limited. An API
+key on My profile avoids the new window.
+
+## The watch and Telegram
+
+While a page is watched, betaU tells romva every minute (`POST /api/upwork/watch`), and once when it stops. A stop you
+did not ask for (the watched tab closed, signed out of Upwork), or no word for 15 minutes (Chrome closed), is a
+"betaU stopped" Telegram alert on romva (Upwork → My profile → Telegram). Pressing Stop sends nothing.
 
 ## Tests
 
@@ -89,11 +120,16 @@ node --test test/*.test.mjs
 | `content.js`, `content.css` | On upwork.com: the Save button, the job's visible details, a page's job links |
 | `lib/upwork-parse.js` | Reading a job from Upwork's data and from its text; shared by both |
 | `lib/filter.js` | The filter options, checking a job against them, and the Upwork search link |
+| `lib/reviews.js` | Opens every review of the client ("View more") before a job is read |
+| `ai.js` | An AI asked in a new window, for a search started on romva |
+| `romva-bridge.js` | On romva.space: says betaU is here and whose it is, passes a search's id on |
+| `lib/ai-ask.js`, `tools/sync-ai-ask.mjs` | Typing into an AI and reading its answer: altv's copy, made by the script |
 | `filters.html`, `filters.js`, `filters.css` | The Filters page |
 | `popup.html`, `popup.js`, `popup.css` | The popup |
 | `icons/` | Icons (`python icons/make_icons.py` draws them) |
 
 ## romva API used
 
-`GET /api/upwork/token`, `GET /api/upwork/jobs/ids`, `POST /api/upwork/jobs`, each with
-`Authorization: Bearer rmu_…`. See the backend README, section 6.13.
+`GET /api/upwork/token`, `GET /api/upwork/jobs/ids`, `POST /api/upwork/jobs`, `GET /api/upwork/ai-tasks/:id`,
+`POST /api/upwork/ai-tasks/:id/answer`, `POST /api/upwork/ai-tasks/:id/failed` and `POST /api/upwork/watch`, each with
+`Authorization: Bearer rmu_…`. The token opens nothing else. See the backend README, section 6.13.

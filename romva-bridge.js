@@ -1,0 +1,37 @@
+/*
+ * betaU on romva.space: tells the page that betaU is here (`<html data-betau>`)
+ * and whose it is, and passes on a search the user started there — only its id:
+ * betaU reads the question from romva itself, with its own token (ai.js). The
+ * page cannot make betaU ask anything else. Nothing else happens here.
+ */
+(function () {
+  'use strict';
+  if (window.__betaUBridge) return;
+  window.__betaUBridge = true;
+
+  document.documentElement.dataset.betau = chrome.runtime.getManifest().version;
+
+  const TASK_ID = /^[0-9a-f-]{36}$/i;
+
+  function send(message, done) {
+    try {
+      chrome.runtime.sendMessage(message, (result) => {
+        if (chrome.runtime.lastError) done({ ok: false, error: chrome.runtime.lastError.message });
+        else done(result || { ok: false, error: 'No answer from betaU.' });
+      });
+    } catch {
+      // betaU was reloaded after this page opened: the page must be refreshed.
+      done({ ok: false, error: 'betaU was updated. Refresh this page and try again.' });
+    }
+  }
+
+  window.addEventListener('message', (event) => {
+    if (event.source !== window || !event.data || event.data.source !== 'romva-site') return;
+    const { type, requestId } = event.data;
+    const answer = (result) => window.postMessage({ source: 'betaU', type: `${type}-result`, requestId, ...result }, window.location.origin);
+    if (type === 'betaU-who') send({ type: 'betaU:who' }, answer);
+    else if (type === 'betaU-ai-task' && TASK_ID.test(String(event.data.taskId || ''))) {
+      send({ type: 'betaU:ai-task', taskId: event.data.taskId }, answer);
+    }
+  });
+})();
