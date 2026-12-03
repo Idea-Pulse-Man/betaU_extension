@@ -5,8 +5,21 @@
  */
 (function () {
   'use strict';
-  if (window.__betaULoaded) return;
-  window.__betaULoaded = true;
+  // Loaded once per page. A copy left from before betaU was reloaded or updated is cut off from
+  // betaU (its calls fail with "Extension context invalidated"): the new betaU puts itself in
+  // again (background.js), and the old copy steps aside (retire()).
+  if (window.__betaULive && window.__betaULive()) return;
+  // This copy's own link to betaU, kept now: after a reload the page's `chrome` may be the new
+  // betaU's, and this copy must still see that its own link is gone.
+  const runtime = chrome.runtime;
+  const alive = () => {
+    try {
+      return Boolean(runtime && runtime.id);
+    } catch {
+      return false;
+    }
+  };
+  window.__betaULive = alive;
 
   const P = globalThis.BetaUParse;
   const text = (el) => (el ? (el.innerText || el.textContent || '').replace(/ /g, ' ').trim() : '');
@@ -150,10 +163,15 @@
 
   async function save() {
     if (!button || button.disabled) return;
+    if (!alive()) {
+      toast('betaU was updated. Refresh this page (F5) to save the job.', true);
+      retire();
+      return;
+    }
     button.disabled = true;
     button.classList.add('betaU-saving');
     try {
-      await chrome.runtime.sendMessage({ type: 'betaU:save' });
+      await talk({ type: 'betaU:save' });
     } finally {
       if (button) {
         button.disabled = false;
@@ -188,7 +206,7 @@
       button.classList.remove('betaU-dragging');
       if (moved) {
         const box = button.getBoundingClientRect();
-        chrome.storage.local.set({ [POSITION_KEY]: { left: box.left, top: box.top } }).catch(() => undefined);
+        if (alive()) chrome.storage.local.set({ [POSITION_KEY]: { left: box.left, top: box.top } }).catch(() => undefined);
       }
     };
     button.addEventListener('pointerup', end);
@@ -216,19 +234,27 @@
     button.title = 'Save this job to romva (Alt+Shift+S) · drag to move';
     button.setAttribute('aria-label', 'Save this job to romva');
     const icon = document.createElement('img');
-    icon.src = chrome.runtime.getURL('icons/romva.png');
+    try {
+      icon.src = chrome.runtime.getURL('icons/romva.png');
+    } catch {
+      return retire();
+    }
     icon.alt = '';
     icon.draggable = false;
     button.appendChild(icon);
     makeDraggable();
     document.body.appendChild(button);
-    chrome.storage.local
-      .get(POSITION_KEY)
-      .then((stored) => {
-        const at = stored?.[POSITION_KEY];
-        if (button && at && Number.isFinite(at.left) && Number.isFinite(at.top)) place(at.left, at.top);
-      })
-      .catch(() => undefined);
+    try {
+      chrome.storage.local
+        .get(POSITION_KEY)
+        .then((stored) => {
+          const at = stored?.[POSITION_KEY];
+          if (button && at && Number.isFinite(at.left) && Number.isFinite(at.top)) place(at.left, at.top);
+        })
+        .catch(() => undefined);
+    } catch {
+      // betaU was reloaded: the button stays where it is.
+    }
   }
 
   // A smaller window must not hide a moved button.
@@ -269,7 +295,7 @@
       const reviewsDrawn = /recent history/i.test(text(document.body));
       if ((drawnAt && (reviewsDrawn || Date.now() - drawnAt > 4000)) || Date.now() - started > 25_000) {
         readySent = href;
-        chrome.runtime.sendMessage({ type: 'betaU:job-ready' }).catch(() => undefined);
+        void talk({ type: 'betaU:job-ready' });
         return;
       }
       setTimeout(tick, 500);
@@ -282,11 +308,34 @@
     if (view().kind !== 'list') return;
     clearTimeout(cardsTimer);
     cardsTimer = setTimeout(() => {
-      chrome.runtime.sendMessage({ type: 'betaU:cards-changed', cards: cards() }).catch(() => undefined);
+      void talk({ type: 'betaU:cards-changed', cards: cards() });
     }, 2000);
   });
 
+  /** A message to betaU. Cut off from betaU (reloaded, updated): this copy steps aside, nothing thrown. */
+  async function talk(message) {
+    if (!alive()) return retire();
+    try {
+      return await chrome.runtime.sendMessage(message);
+    } catch (error) {
+      if (!alive()) return retire();
+      throw error;
+    }
+  }
+
+  /** This copy of betaU stops: its button, timers and observer go (the new betaU puts its own). */
+  let pageTimer = 0;
+  function retire() {
+    clearInterval(pageTimer);
+    clearTimeout(cardsTimer);
+    observer.disconnect();
+    button?.remove();
+    button = null;
+    return null;
+  }
+
   function onPage() {
+    if (!alive()) return retire();
     if (location.href === lastHref) return;
     lastHref = location.href;
     const v = view();
@@ -319,6 +368,6 @@
   });
 
   onPage();
-  setInterval(onPage, 1000);
+  pageTimer = setInterval(onPage, 1000);
   observer.observe(document.body, { childList: true, subtree: true });
 })();

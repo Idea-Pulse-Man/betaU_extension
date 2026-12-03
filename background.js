@@ -664,6 +664,32 @@ chrome.commands.onCommand.addListener(async (command, tab) => {
 chrome.sidePanel?.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => undefined);
 
 chrome.runtime.onStartup.addListener(() => void paintBadge());
+/**
+ * Upwork tabs open from before betaU was installed, reloaded or updated: betaU is
+ * put in again, so their Save button works without refreshing the page (the old
+ * copy there is cut off from betaU and steps aside: content.js).
+ */
+async function intoOpenTabs() {
+  const tabs = await chrome.tabs.query({ url: 'https://www.upwork.com/*' }).catch(() => []);
+  for (const tab of tabs) {
+    if (!tab.id || tab.discarded) continue;
+    try {
+      await chrome.scripting.insertCSS({ target: { tabId: tab.id }, files: ['content.css'] });
+      await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['lib/upwork-parse.js', 'lib/reviews.js', 'content.js'] });
+    } catch {
+      // A tab that cannot take it (still loading, an error page): its next load does.
+    }
+  }
+}
+
+// Once per load of betaU (storage.session is emptied when betaU is reloaded or updated, not when
+// its worker only sleeps): into the Upwork tabs already open. A tab with a live betaU is skipped.
+session.get({ inTabs: false }).then(({ inTabs }) => {
+  if (inTabs) return;
+  void session.set({ inTabs: true });
+  void intoOpenTabs();
+});
+
 chrome.runtime.onInstalled.addListener(async () => {
   void paintBadge();
   // 1.0.0 kept an email-and-password session: not used any more.
