@@ -91,6 +91,7 @@ async function render() {
   $('level').textContent = `Token${label ? ` “${label}”` : ''} works until ${new Date(expiresAt).toLocaleDateString()}`;
   $('level').classList.toggle('error', daysLeft <= 7);
   $('open-romva').href = `${status.settings.server}/upwork/jobs`;
+  $('filters').textContent = status.filters.length ? status.filters.join(' · ') : 'None: a watch saves every new job.';
   $('max-tabs').value = String(status.settings.maxTabs);
   $('reload').value = String(status.settings.reloadMinutes);
 
@@ -120,7 +121,7 @@ async function render() {
     });
     here.append(
       el('p', {}, 'A list of Upwork jobs.'),
-      el('p', { class: 'muted small' }, `Watching opens each new job here (${status.settings.maxTabs} at a time), saves it to romva and closes it, then reloads this page every ${status.settings.reloadMinutes} minutes for more.`),
+      el('p', { class: 'muted small' }, `Watching opens each new job here (${status.settings.maxTabs} at a time), saves it to romva if it matches your filters and closes it, then reloads this page every ${status.settings.reloadMinutes} minutes for more.`),
       watch,
     );
   } else if (v.kind === 'reload') {
@@ -147,7 +148,8 @@ async function render() {
         el('div', {}, el('b', {}, w.saved), 'saved'),
         el('div', {}, el('b', {}, status.queued), 'waiting'),
         el('div', {}, el('b', {}, status.opened), 'open'),
-        el('div', {}, el('b', {}, w.failed), 'skipped'),
+        el('div', {}, el('b', {}, w.unmatched ?? 0), 'no match'),
+        el('div', {}, el('b', {}, w.failed), 'failed'),
       ),
       el('p', { class: 'muted small' }, `Since ${time(w.startedAt)}`),
       stop,
@@ -178,6 +180,11 @@ async function render() {
   if (!status.log.length) list.append(el('li', { class: 'muted' }, 'Nothing yet.'));
 }
 
+$('edit-filters').addEventListener('click', () => chrome.tabs.create({ url: chrome.runtime.getURL('filters.html') }));
+$('watch-search').addEventListener('click', async () => {
+  const result = await send({ type: 'betaU:watch-search' });
+  if (result?.ok === false) alert(result.error);
+});
 $('signout').addEventListener('click', async () => {
   await send({ type: 'betaU:sign-out' });
   await render();

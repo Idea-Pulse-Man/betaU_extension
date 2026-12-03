@@ -102,9 +102,24 @@
       const id = P.jobIdFrom(href);
       if (!id || out.has(id)) continue;
       const title = text(a).split('\n')[0].slice(0, 200);
-      out.set(id, { id, title });
+      out.set(id, { id, title, ...P.fromCard(text(cardOf(a, id))) });
     }
     return [...out.values()];
+  }
+
+  /** The whole card a job link is in: the widest box around it with no other job's link. */
+  function cardOf(link, id) {
+    let card = link;
+    for (let box = link.parentElement, i = 0; box && box !== document.body && i < 12; box = box.parentElement, i += 1) {
+      const others = [...box.querySelectorAll('a[href]')].some((a) => {
+        const href = a.getAttribute('href') || '';
+        const other = /\/jobs\/|\/details\//.test(href) && P.jobIdFrom(href);
+        return other && other !== id;
+      });
+      if (others) break;
+      card = box;
+    }
+    return card;
   }
 
   // ---------------------------------------------------------------- the button and the toast
