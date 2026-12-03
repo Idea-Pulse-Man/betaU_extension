@@ -64,7 +64,7 @@ Member since Mar 4, 2019`;
   assert.equal(out.connects, 16);
   assert.equal(out.postedAt, new Date(NOW - 3 * 3_600_000).toISOString());
   assert.equal(out.clientPaymentVerified, true);
-  assert.equal(out.clientRating, 4.9);
+  assert.equal(out.clientRating, 4.92);
   assert.equal(out.clientReviews, 37);
   assert.equal(out.clientSpent, 85000);
   assert.equal(out.clientHires, 42);
@@ -132,4 +132,85 @@ test('merge: the first source wins, skills are joined, fixed drops hourly', () =
   assert.equal(job.extra, undefined);
   assert.equal(P.problem(job), null);
   assert.equal(P.problem({ title: 'x' }), 'No Upwork job id on this page.');
+});
+
+const ABOUT = `About the client
+Payment method verified
+Rating is 4.9 out of 5.
+4.9
+4.87 of 1,223 reviews
+United States
+San Francisco 11:41 PM
+631 jobs posted
+51% hire rate, 1 open job
+$264K total spent
+510 hires, 119 active
+$17.25 /hr avg hourly rate paid
+7,578 hours
+Member since Oct 30, 2006`;
+
+test('the client: average, hours, place', () => {
+  const out = P.fromText(ABOUT, NOW);
+  assert.equal(out.clientRating, 4.87);
+  assert.equal(out.clientReviews, 1223);
+  assert.equal(out.clientCountry, 'United States');
+  assert.equal(out.clientCity, 'San Francisco');
+  assert.equal(out.clientSpent, 264000);
+  assert.equal(out.clientAvgHourly, 17.25);
+  assert.equal(out.clientHours, 7578);
+  assert.equal(out.clientName, null);
+  const split = P.fromText(ABOUT.replace('Francisco 11', 'Francisco\n11'), NOW);
+  assert.equal(split.clientCity, 'San Francisco');
+  assert.equal(split.clientCountry, 'United States');
+  const noCity = P.fromText('About the client\nPayment method verified\nSpain\n9:05 AM\n1 job posted', NOW);
+  assert.equal(noCity.clientCountry, 'Spain');
+  assert.equal(noCity.clientCity, undefined);
+});
+
+test("the client's name from the freelancers' reviews, never a freelancer's", () => {
+  const history = `Client's recent history (22)
+Dietitians to help improve an AI model
+Rating is 5 out of 5.
+5.0
+Was a clearly communicated project with set goals and expectations. Thank you!
+To freelancer: Emily N.No feedback given
+Nov 2023 - May 2025
+6 hrs @ $67.01/hr
+Billed: $311.20
+Ecommerce website content and testing
+Rating is 5 out of 5.
+5.0 Allan is one of the best clients I have ever worked with. He always provides clear instructions. To Allan: I am... more
+To freelancer: Junaise B.
+Rating is 5 out of 5.
+5.0 I have worked with Junaise for a few years. She was very versatile.
+Jun 2024 - May 2025
+52 hrs @ $10.00/hr
+Billed: $554.24
+Market research on cross-border e-commerce sellers
+5.0 Allan is such a fantastic client to work with. His clear communication made everything smooth.
+To freelancer: Peiting L. 5.0 Excellent sourcing agent. Will work with Peiting again.
+Nov 2022 - Jan 2025
+Billed: $1,359.78
+Market research on international students in the US
+No feedback given
+To freelancer: Junzuo R. 5.0 Junzuo did a very nice job. I hope to work with her again.
+Jan 2024 - Jan 2025
+View more (12)`;
+  assert.equal(P.nameFromHistory(history), 'Allan');
+  assert.equal(P.nameFromHistory(history.replaceAll('Allan', 'This')), null);
+  assert.equal(P.nameFromHistory('no reviews here'), null);
+  assert.equal(P.nameFromReviews(['It was a pleasure working with José-Luis!']), 'José-Luis');
+  assert.equal(P.nameFromReviews(['Docker was installed on day one.', 'Communication was easy, great client.']), null);
+  assert.equal(P.nameFromReviews(['Great working with Anna.', 'Great working with Mark.']), null);
+});
+
+test('the company, only where the description says it', () => {
+  assert.equal(P.companyFromDescription('Hello.\nCompany: Acme Robotics LLC\nWe build.'), 'Acme Robotics LLC');
+  assert.equal(P.companyFromDescription('At Blue Fern, we sell plants.'), 'Blue Fern');
+  assert.equal(P.companyFromDescription("We're Nordix, a small team."), 'Nordix');
+  assert.equal(P.companyFromDescription('Intro.\nNordix Labs is a fast growing startup in Oslo.'), 'Nordix Labs');
+  assert.equal(P.companyFromDescription('We are looking for a developer. This is a small business. Our company is new.'), null);
+  const job = P.merge({ title: 'A', description: 'At Acme, we build.' }, { clientName: 'Acme' });
+  assert.equal(job.clientCompany, 'Acme');
+  assert.equal(job.clientName, undefined);
 });

@@ -89,7 +89,10 @@
     const v = view();
     if (v.kind !== 'job') return { upworkId: null };
     const root = jobRoot(v.panel);
-    return { upworkId: v.id, panel: v.panel, dom: readDom(root, v.panel), text: P.fromText(text(root)) };
+    const visible = P.fromText(text(root));
+    // The client's reviews can be drawn outside the job's own part of a full page.
+    if (!visible.clientName && !v.panel) visible.clientName = P.nameFromHistory(text(document.body));
+    return { upworkId: v.id, panel: v.panel, dom: readDom(root, v.panel), text: visible };
   }
 
   // ---------------------------------------------------------------- a list of jobs
@@ -172,13 +175,17 @@
     const v = view();
     if (v.kind !== 'job' || v.panel || readySent === location.href) return;
     const started = Date.now();
+    let drawnAt = 0;
     const href = location.href;
     const tick = () => {
       if (location.href !== href) return;
       const root = jobRoot(false);
       const body = text(root);
       const hasTitle = Boolean(firstText(root, ['h1', 'h4', '[data-test="job-title"]']));
-      if ((hasTitle && /About the client|Activity on this job|Summary/i.test(body)) || Date.now() - started > 25_000) {
+      if (!drawnAt && hasTitle && /About the client|Activity on this job|Summary/i.test(body)) drawnAt = Date.now();
+      // The client's reviews (where their name is) are drawn after the rest: up to 4 seconds for them.
+      const reviewsDrawn = /recent history/i.test(text(document.body));
+      if ((drawnAt && (reviewsDrawn || Date.now() - drawnAt > 4000)) || Date.now() - started > 25_000) {
         readySent = href;
         chrome.runtime.sendMessage({ type: 'betaU:job-ready' }).catch(() => undefined);
         return;
