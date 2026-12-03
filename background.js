@@ -66,16 +66,12 @@ async function countSaved() {
   const key = todayKey();
   const next = { date: key, count: today.date === key ? (today.count || 0) + 1 : 1 };
   await local.set({ today: next });
-  await paintBadge(next.count);
+  await paintBadge();
 }
 
-async function paintBadge(count) {
-  if (count === undefined) {
-    const { today = {} } = await local.get({ today: {} });
-    count = today.date === todayKey() ? today.count || 0 : 0;
-  }
-  await chrome.action.setBadgeBackgroundColor({ color: '#14a800' });
-  await chrome.action.setBadgeText({ text: count ? String(count) : '' });
+/** No number on the toolbar icon (the user's choice): clears one an older version left. Today's count is in the side panel. */
+async function paintBadge() {
+  await chrome.action.setBadgeText({ text: '' });
 }
 
 // ------------------------------------------------------------------ seen jobs
