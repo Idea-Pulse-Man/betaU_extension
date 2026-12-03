@@ -13,8 +13,12 @@ pages.
 
 1. Chrome → `chrome://extensions` → turn on **Developer mode**.
 2. **Load unpacked** → choose this `betaU` folder.
-3. Click the betaU icon and sign in with your romva email and password. The account needs **Upwork** access, which an
-   admin gives on romva's Users page.
+3. Click the betaU icon, paste your **Upwork token** (it starts with `rmu_`) and click **Sign in**. There is no email or
+   password.
+
+An Upwork Admin makes the token on romva: **Upwork → Tokens** → choose the user → **Generate token**. It is shown once.
+The jobs saved with it belong to that user. When it expires or is revoked, or the user loses Upwork access, betaU signs
+out, stops watching and says why. **Sign out** only forgets the token in this Chrome; revoke it on romva to stop it.
 
 The romva address is `https://romva.space`. To use a local server, open **Server** on the sign-in form (for example
 `http://localhost:4000`).
@@ -58,7 +62,7 @@ node --test test/*.test.mjs
 | File | |
 |---|---|
 | `manifest.json` | Chrome extension manifest (MV3) |
-| `background.js` | Sign-in and token renewal, saving a job, watching a page |
+| `background.js` | Sign-in with a token, saving a job, watching a page |
 | `content.js`, `content.css` | On upwork.com: the Save button, the job's visible details, a page's job links |
 | `lib/upwork-parse.js` | Reading a job from Upwork's data and from its text; shared by both |
 | `popup.html`, `popup.js`, `popup.css` | The popup |
@@ -66,5 +70,5 @@ node --test test/*.test.mjs
 
 ## romva API used
 
-`POST /api/auth/login` (and `/login/verify` for the Super Admin's code), `POST /api/auth/refresh`,
-`POST /api/auth/logout`, `GET /api/upwork/jobs/ids`, `POST /api/upwork/jobs`. See the backend README, section 6.13.
+`GET /api/upwork/token`, `GET /api/upwork/jobs/ids`, `POST /api/upwork/jobs`, each with
+`Authorization: Bearer rmu_…`. See the backend README, section 6.13.

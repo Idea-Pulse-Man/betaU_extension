@@ -1,4 +1,4 @@
-/* betaU popup: sign in, save the job on this tab, watch this page, settings and the activity log. */
+/* betaU popup: sign in with a token, save the job on this tab, watch this page, settings and the activity log. */
 'use strict';
 
 const $ = (id) => document.getElementById(id);
@@ -13,7 +13,6 @@ const FIELD_NAMES = {
   clientPaymentVerified: 'payment verified', clientMemberSince: 'member since',
 };
 
-let challengeId = null;
 let status = null;
 
 function el(tag, attrs = {}, ...children) {
@@ -48,8 +47,6 @@ async function tabView(tab) {
 async function showSignIn(message) {
   $('main').hidden = true;
   $('signin').hidden = false;
-  $('signin-form').hidden = Boolean(challengeId);
-  $('mfa-form').hidden = !challengeId;
   const { server } = status?.settings || {};
   if (server) $('server').value = server;
   if (message) {
@@ -65,18 +62,11 @@ $('signin-form').addEventListener('submit', async (e) => {
   try {
     const result = await send({
       type: 'betaU:sign-in',
-      email: $('email').value.trim(),
-      password: $('password').value,
+      token: $('token').value.trim(),
       server: $('server').value.trim() || undefined,
     });
-    if (result?.mfa) {
-      challengeId = result.mfa.challengeId;
-      showSignIn();
-      $('code').focus();
-      return;
-    }
     if (result?.ok === false) throw new Error(result.error);
-    $('password').value = '';
+    $('token').value = '';
     await render();
   } catch (error) {
     showSignIn(error.message);
@@ -85,30 +75,21 @@ $('signin-form').addEventListener('submit', async (e) => {
   }
 });
 
-$('mfa-form').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  try {
-    const result = await send({ type: 'betaU:sign-in', challengeId, code: $('code').value.trim() });
-    if (result?.ok === false) throw new Error(result.error);
-    challengeId = null;
-    await render();
-  } catch (error) {
-    showSignIn(error.message);
-  }
-});
-
 // ------------------------------------------------------------------ signed in
 
 async function render() {
   status = await send({ type: 'betaU:status' });
   $('version').textContent = `v${chrome.runtime.getManifest().version}`;
-  if (!status?.user) return showSignIn();
+  if (!status?.user) return showSignIn(status?.authError);
 
   $('signin').hidden = true;
   $('main').hidden = false;
   $('today').textContent = `${status.today} saved today`;
   $('who').textContent = status.user.email;
-  $('level').textContent = `Upwork ${status.user.upwork === 'admin' ? 'Admin' : 'User'}`;
+  const { label, expiresAt } = status.token;
+  const daysLeft = Math.ceil((new Date(expiresAt) - Date.now()) / 86_400_000);
+  $('level').textContent = `Token${label ? ` “${label}”` : ''} works until ${new Date(expiresAt).toLocaleDateString()}`;
+  $('level').classList.toggle('error', daysLeft <= 7);
   $('open-romva').href = `${status.settings.server}/upwork/jobs`;
   $('max-tabs').value = String(status.settings.maxTabs);
   $('reload').value = String(status.settings.reloadMinutes);

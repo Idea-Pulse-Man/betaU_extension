@@ -1,5 +1,5 @@
 /*
- * betaU background: signs in to romva, saves Upwork jobs, and watches a page.
+ * betaU background: signs in to romva with an Upwork token, saves Upwork jobs, and watches a page.
  *
  * - Save one job: the content script's "Save to romva" button (or Alt+Shift+S,
  *   or the popup) asks for its tab to be saved. The job is read two ways (the
@@ -101,107 +101,71 @@ async function syncSeenFromServer() {
 
 // ------------------------------------------------------------------ romva API
 
-let refreshing = null;
+const TOKEN_HELP = 'Ask an Upwork Admin for a token (romva → Upwork → Tokens).';
 
-async function tokens() {
+/** The sign-in: { token, user, label, expiresAt }. One from 1.0.0 (email and password) does not count. */
+async function signedIn() {
   const { auth = null } = await local.get({ auth: null });
-  return auth;
+  return auth?.token ? auth : null;
 }
 
-async function refreshTokens() {
-  refreshing ??= (async () => {
-    const auth = await tokens();
-    if (!auth?.refreshToken) throw new Error('Not signed in.');
-    const { server } = await settings();
-    const res = await fetch(`${server}/api/auth/refresh`, {
-      method: 'POST',
-      credentials: 'omit',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken: auth.refreshToken }),
-    });
-    const body = await res.json().catch(() => ({}));
-    if (res.status === 409) throw Object.assign(new Error('busy'), { retry: true });
-    if (!res.ok || !body.accessToken) {
-      await local.set({ auth: null });
-      await log('error', 'Signed out: sign in again in the betaU popup.');
-      throw new Error(body?.error?.message || 'Signed out. Sign in again.');
-    }
-    await local.set({ auth: { ...auth, accessToken: body.accessToken, refreshToken: body.refreshToken, user: body.user } });
-  })().finally(() => {
-    refreshing = null;
-  });
-  return refreshing;
-}
-
-/** A romva call with the account's token; a 401 renews it once. */
-async function api(path, { method = 'GET', body, retried = false } = {}) {
-  const auth = await tokens();
-  if (!auth?.accessToken) throw new Error('Not signed in. Open the betaU popup and sign in.');
-  const { server } = await settings();
+async function request(server, token, path, { method = 'GET', body } = {}) {
   const res = await fetch(`${server}${path}`, {
     method,
     credentials: 'omit',
-    headers: { Authorization: `Bearer ${auth.accessToken}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+    headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
-  if (res.status === 401 && !retried) {
-    try {
-      await refreshTokens();
-    } catch (error) {
-      if (error.retry) await new Promise((r) => setTimeout(r, 1500));
-      else throw error;
-    }
-    return api(path, { method, body, retried: true });
-  }
   const data = res.status === 204 ? null : await res.json().catch(() => null);
   if (!res.ok) {
     const detail = data?.error?.details?.map?.((d) => d.message).join('; ');
-    throw new Error(detail || data?.error?.message || `romva answered ${res.status}.`);
+    throw Object.assign(new Error(detail || data?.error?.message || `romva answered ${res.status}.`), { status: res.status });
   }
   return data;
 }
 
-async function signIn({ email, password, code, challengeId, server }) {
-  if (server) await local.set({ server: server.replace(/\/+$/, '') });
-  const base = (await settings()).server;
-  const path = challengeId ? '/api/auth/login/verify' : '/api/auth/login';
-  const res = await fetch(`${base}${path}`, {
-    method: 'POST',
-    credentials: 'omit',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(challengeId ? { challengeId, code } : { email, password }),
-  });
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(body?.error?.message || `Sign-in failed (${res.status}).`);
-  if (body.mfa) return { mfa: body.mfa };
-  if (!body.accessToken) throw new Error('romva did not send a session. Update the server.');
-  if (body.user?.upwork === 'none') {
-    throw new Error(
-      body.user.remote === 'none'
-        ? 'This account is waiting for access. Ask an admin to give it Upwork access.'
-        : 'This account has no Upwork access. Ask an admin for it.',
-    );
+/** A romva call with the token. A 401 (expired, revoked, no Upwork access) signs out and stops the watch. */
+async function api(path, options) {
+  const auth = await signedIn();
+  if (!auth) throw new Error('Not signed in. Open the betaU popup and paste your token.');
+  const { server } = await settings();
+  try {
+    return await request(server, auth.token, path, options);
+  } catch (error) {
+    // Only when this token is still the one in use: a new one may have been pasted meanwhile.
+    if (error.status === 401 && (await signedIn())?.token === auth.token) {
+      await local.set({ auth: null, authError: error.message });
+      await log('error', `Signed out: ${error.message}`);
+      await stopWatch('signed out');
+    }
+    throw error;
   }
-  await local.set({ auth: { accessToken: body.accessToken, refreshToken: body.refreshToken, user: body.user } });
-  await log('info', `Signed in as ${body.user.email}.`);
-  const known = await syncSeenFromServer();
-  if (known) await log('info', `${known} job${known === 1 ? '' : 's'} already on romva will be skipped.`);
-  return { user: body.user };
 }
 
-async function signOut() {
-  const auth = await tokens();
-  await stopWatch('signed out');
-  if (auth?.refreshToken) {
-    const { server } = await settings();
-    fetch(`${server}/api/auth/logout`, {
-      method: 'POST',
-      credentials: 'omit',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken: auth.refreshToken }),
-    }).catch(() => undefined);
+async function signIn({ token, server }) {
+  token = String(token || '').trim().replace(/^Bearer\s+/i, '');
+  if (token.startsWith('rmv_')) throw new Error(`This is a Profile token (Remote), not an Upwork one. ${TOKEN_HELP}`);
+  if (!/^rmu_[\w-]+$/.test(token)) throw new Error(`This is not an Upwork token: it starts with rmu_. ${TOKEN_HELP}`);
+  const base = (server || DEFAULTS.server).replace(/\/+$/, '');
+  let info;
+  try {
+    info = await request(base, token, '/api/upwork/token');
+  } catch (error) {
+    if (error.status === undefined) throw new Error(`Could not reach ${base}.`);
+    throw error;
   }
-  await local.set({ auth: null });
+  if (!info?.user) throw new Error(`${base} did not answer as romva does. Check the address under Server.`);
+  await local.set({ server: base, authError: null, auth: { token, user: info.user, label: info.label, expiresAt: info.expiresAt } });
+  await log('info', `Signed in as ${info.user.email}.`);
+  const known = await syncSeenFromServer();
+  if (known) await log('info', `${known} job${known === 1 ? '' : 's'} already on romva will be skipped.`);
+  return { user: info.user };
+}
+
+/** Forgets the token here. It keeps working elsewhere until it expires or is revoked on romva. */
+async function signOut() {
+  await stopWatch('signed out');
+  await local.set({ auth: null, authError: null });
   await log('info', 'Signed out.');
 }
 
@@ -329,9 +293,10 @@ async function watchState() {
 async function startWatch(tabId) {
   const tab = await chrome.tabs.get(tabId);
   if (!/^https:\/\/www\.upwork\.com\//.test(tab.url || '')) throw new Error('Open an Upwork search or Find Work page first.');
-  const auth = await tokens();
-  if (!auth) throw new Error('Sign in first.');
+  if (!(await signedIn())) throw new Error('Sign in first.');
   await syncSeenFromServer();
+  // The token may just have been refused.
+  if (!(await signedIn())) throw new Error('Signed out. Paste a new token.');
   await session.set({
     watch: { tabId, windowId: tab.windowId, url: tab.url, startedAt: Date.now(), saved: 0, failed: 0 },
     queue: [],
@@ -497,13 +462,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return reply(
         (async () => {
           const [auth, watch, s, stored] = await Promise.all([
-            tokens(),
+            signedIn(),
             watchState(),
             settings(),
-            local.get({ today: {}, lastJob: null, log: [] }),
+            local.get({ today: {}, lastJob: null, log: [], authError: null }),
           ]);
           return {
             user: auth?.user || null,
+            token: auth ? { label: auth.label, expiresAt: auth.expiresAt } : null,
+            authError: stored.authError,
             settings: s,
             watch: watch.watch,
             queued: watch.queue.length,
@@ -568,4 +535,8 @@ chrome.commands.onCommand.addListener(async (command, tab) => {
 });
 
 chrome.runtime.onStartup.addListener(() => void paintBadge());
-chrome.runtime.onInstalled.addListener(() => void paintBadge());
+chrome.runtime.onInstalled.addListener(async () => {
+  void paintBadge();
+  // 1.0.0 kept an email-and-password session: not used any more.
+  if (!(await signedIn())) await local.set({ auth: null });
+});
