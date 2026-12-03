@@ -1,24 +1,43 @@
 #betaU-save {
   position: fixed;
-  right: 20px;
+  left: 20px;
   bottom: 20px;
   z-index: 2147483000;
-  padding: 10px 16px;
+  width: 48px;
+  height: 48px;
+  padding: 0;
   border: 0;
-  border-radius: 999px;
+  border-radius: 50%;
   background: #14a800;
-  color: #fff;
-  font: 600 14px/1.2 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
-  cursor: pointer;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  transition: background 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
 }
-#betaU-save:hover { background: #108a00; }
-#betaU-save:disabled { opacity: 0.7; cursor: progress; }
+#betaU-save img {
+  width: 30px;
+  height: 30px;
+  display: block;
+  pointer-events: none;
+  filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.25));
+}
+#betaU-save:hover { background: #108a00; transform: scale(1.06); }
+#betaU-save.betaU-dragging { cursor: grabbing; transform: scale(1.1); box-shadow: 0 8px 22px rgba(0, 0, 0, 0.35); transition: none; }
+#betaU-save:disabled { cursor: progress; }
+#betaU-save.betaU-saving img { animation: betaU-pulse 0.9s ease-in-out infinite; }
+@keyframes betaU-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.85); }
+}
 
 .betaU-toast {
   position: fixed;
-  right: 20px;
-  bottom: 72px;
+  left: 20px;
+  bottom: 80px;
   z-index: 2147483001;
   max-width: 380px;
   padding: 10px 14px;

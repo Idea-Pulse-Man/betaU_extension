@@ -135,6 +135,73 @@
   // ---------------------------------------------------------------- the button and the toast
 
   let button = null;
+  const POSITION_KEY = 'betaUButtonPosition';
+  const SIZE = 48;
+
+  /** Keeps the button inside the window. */
+  function place(left, top) {
+    const maxLeft = Math.max(0, window.innerWidth - SIZE);
+    const maxTop = Math.max(0, window.innerHeight - SIZE);
+    button.style.left = `${Math.min(Math.max(0, left), maxLeft)}px`;
+    button.style.top = `${Math.min(Math.max(0, top), maxTop)}px`;
+    button.style.right = 'auto';
+    button.style.bottom = 'auto';
+  }
+
+  async function save() {
+    if (!button || button.disabled) return;
+    button.disabled = true;
+    button.classList.add('betaU-saving');
+    try {
+      await chrome.runtime.sendMessage({ type: 'betaU:save' });
+    } finally {
+      if (button) {
+        button.disabled = false;
+        button.classList.remove('betaU-saving');
+      }
+    }
+  }
+
+  /** Drag to move (the place is remembered); a click without moving saves the job. */
+  function makeDraggable() {
+    let start = null;
+    let moved = false;
+    button.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0) return;
+      const box = button.getBoundingClientRect();
+      start = { x: event.clientX, y: event.clientY, left: box.left, top: box.top };
+      moved = false;
+      button.setPointerCapture(event.pointerId);
+    });
+    button.addEventListener('pointermove', (event) => {
+      if (!start) return;
+      const dx = event.clientX - start.x;
+      const dy = event.clientY - start.y;
+      if (!moved && Math.hypot(dx, dy) < 5) return;
+      moved = true;
+      button.classList.add('betaU-dragging');
+      place(start.left + dx, start.top + dy);
+    });
+    const end = () => {
+      if (!start) return;
+      start = null;
+      button.classList.remove('betaU-dragging');
+      if (moved) {
+        const box = button.getBoundingClientRect();
+        chrome.storage.local.set({ [POSITION_KEY]: { left: box.left, top: box.top } }).catch(() => undefined);
+      }
+    };
+    button.addEventListener('pointerup', end);
+    button.addEventListener('pointercancel', end);
+    button.addEventListener('click', (event) => {
+      if (moved) {
+        moved = false;
+        event.preventDefault();
+        return;
+      }
+      save();
+    });
+  }
 
   function showButton(show) {
     if (!show) {
@@ -146,22 +213,30 @@
     button = document.createElement('button');
     button.id = 'betaU-save';
     button.type = 'button';
-    button.textContent = 'Save to romva';
-    button.title = 'betaU: save this Upwork job to romva (Alt+Shift+S)';
-    button.addEventListener('click', async () => {
-      button.disabled = true;
-      button.textContent = 'Saving…';
-      try {
-        await chrome.runtime.sendMessage({ type: 'betaU:save' });
-      } finally {
-        if (button) {
-          button.disabled = false;
-          button.textContent = 'Save to romva';
-        }
-      }
-    });
+    button.title = 'Save this job to romva (Alt+Shift+S) · drag to move';
+    button.setAttribute('aria-label', 'Save this job to romva');
+    const icon = document.createElement('img');
+    icon.src = chrome.runtime.getURL('icons/romva.png');
+    icon.alt = '';
+    icon.draggable = false;
+    button.appendChild(icon);
+    makeDraggable();
     document.body.appendChild(button);
+    chrome.storage.local
+      .get(POSITION_KEY)
+      .then((stored) => {
+        const at = stored?.[POSITION_KEY];
+        if (button && at && Number.isFinite(at.left) && Number.isFinite(at.top)) place(at.left, at.top);
+      })
+      .catch(() => undefined);
   }
+
+  // A smaller window must not hide a moved button.
+  window.addEventListener('resize', () => {
+    if (!button || !button.style.left) return;
+    const box = button.getBoundingClientRect();
+    place(box.left, box.top);
+  });
 
   function toast(message, error) {
     const el = document.createElement('div');
