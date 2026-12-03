@@ -91,7 +91,7 @@ async function startAiTask(taskId) {
   }
   if (now) await endAiTask(now, 'The AI did not answer in 10 minutes.');
   const task = await api(`/api/upwork/ai-tasks/${encodeURIComponent(taskId)}`);
-  const made = await chrome.windows.create({ url: aiChatUrl(task.site), type: 'popup', width: 1100, height: 850, focused: true });
+  const made = await chrome.windows.create({ url: aiChatUrl(task.site), type: 'popup', width: 520, height: 720, left: 40, top: 40, focused: true });
   const tabId = made.tabs?.[0]?.id;
   if (!tabId) throw new Error('betaU could not open a window.');
   const state = { taskId: task.id, site: task.site, kind: task.kind, windowId: made.id, tabId, startedAt: Date.now() };
