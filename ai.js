@@ -1,6 +1,11 @@
 /*
- * betaU's AI searches: Find LinkedIn, or Find contact info with an AI, that the
- * user started on romva without an API key for that AI.
+ * betaU's AI searches: Find people, or Find contact info with an AI, that the
+ * user started on romva without an API key for that AI — and the quick find
+ * romva queues after each saved job (light: a fast model, no deep thinking).
+ * betaU takes the queued ones itself: after each save, and every minute
+ * (GET /api/upwork/ai-tasks/next), in a window that does not take the focus.
+ * A search the user starts goes first: a quick find running then is stopped.
+ * A signed-out AI pauses the quick finds for 30 minutes.
  *
  * The romva page hands betaU only the search's id (romva-bridge.js). betaU reads
  * the question from romva with its own token — only this user's searches — opens
@@ -21,7 +26,9 @@
 
 const AI_ALARM = 'betaU-ai';
 const AI_LIMIT_MS = 10 * 60_000;
-const AI_NAMES = { chatgpt: 'ChatGPT', gemini: 'Gemini', claude: 'Claude', deepseek: 'DeepSeek' };
+const NEXT_ALARM = 'betaU-ai-next';
+const PAUSE_MS = 30 * 60_000;
+const AI_NAMES = { chatgpt: 'ChatGPT', gemini: 'Gemini', claude: 'Claude', deepseek: 'DeepSeek', grok: 'Grok' };
 const aiName = (site) => AI_NAMES[site] || site;
 
 /** A new chat, with web search on where the address can say so (ChatGPT's search hint). */
@@ -39,6 +46,8 @@ function aiChatUrl(site) {
       return 'https://gemini.google.com/app';
     case 'deepseek':
       return 'https://chat.deepseek.com/';
+    case 'grok':
+      return 'https://grok.com/';
     default:
       throw new Error(`Unknown AI: ${site}`);
   }
@@ -73,31 +82,71 @@ async function askInTab(tabId, task) {
   await chrome.scripting.executeScript({ target: { tabId }, func: (t) => void window.__betaUAsk(t), args: [task] });
 }
 
+/**
+ * The model, by the search's level. light (the quick find): fast, no deep
+ * thinking. deep (a search started on romva): thinking on, high effort. Gemini
+ * and Grok ask with their own default. ChatGPT's temporary chat has no mode
+ * switch, so only its model and effort are chosen.
+ */
+function modelChoice(site, level) {
+  const deep = level !== 'light';
+  switch (site) {
+    case 'chatgpt':
+      return { model: 'GPT-6', effort: deep ? 'high' : 'low' };
+    case 'claude':
+      return { thinking: deep };
+    case 'deepseek':
+      return { deepThink: deep, search: true };
+    default:
+      return {};
+  }
+}
+
 const askTask = (state, question) => ({
   id: state.taskId,
   site: state.site,
   message: question,
   // Web search: ChatGPT's search hint (in the address), DeepSeek's Search switch.
-  options: { webSearch: true, temporary: true, choice: {} },
+  options: { webSearch: true, temporary: true, choice: modelChoice(state.site, state.level) },
 });
 
-/** The romva page's "ask in a new tab": the search's id → its question from romva, a new window, the answer back. */
-async function startAiTask(taskId) {
+/**
+ * A search's id → its question from romva, a new window, the answer back. The
+ * romva page's click (`auto` false) opens a focused window and stops a quick
+ * find that runs; a quick find (`auto`) opens one that does not take the focus.
+ */
+const starting = new Set();
+async function startAiTask(taskId, options = {}) {
+  // The page's click and the minute's look can name the same search at once: one window.
+  if (starting.has(taskId)) return { ok: true };
+  starting.add(taskId);
+  try {
+    return await openAiTask(taskId, options);
+  } finally {
+    starting.delete(taskId);
+  }
+}
+
+async function openAiTask(taskId, { auto = false } = {}) {
   if (!(await signedIn())) throw new Error('betaU is not signed in. Open betaU and paste your token.');
   const now = await aiState();
   if (now && Date.now() - now.startedAt < AI_LIMIT_MS) {
     if (now.taskId === taskId) return { ok: true };
-    throw new Error(`betaU is asking ${aiName(now.site)} for another search now. Try again when it is done.`);
+    if (auto || !now.auto) throw new Error(`betaU is asking ${aiName(now.site)} for another search now. Try again when it is done.`);
+    await endAiTask(now, 'Stopped for a search started on romva.');
+  } else if (now) {
+    await endAiTask(now, 'The AI did not answer in 10 minutes.');
   }
-  if (now) await endAiTask(now, 'The AI did not answer in 10 minutes.');
   const task = await api(`/api/upwork/ai-tasks/${encodeURIComponent(taskId)}`);
-  const made = await chrome.windows.create({ url: aiChatUrl(task.site), type: 'popup', width: 520, height: 720, left: 40, top: 40, focused: true });
+  const made = await chrome.windows.create({ url: aiChatUrl(task.site), type: 'popup', width: 520, height: 720, left: 40, top: 40, focused: !auto });
   const tabId = made.tabs?.[0]?.id;
   if (!tabId) throw new Error('betaU could not open a window.');
-  const state = { taskId: task.id, site: task.site, kind: task.kind, windowId: made.id, tabId, startedAt: Date.now() };
+  const level = task.level === 'light' ? 'light' : 'deep';
+  const state = { taskId: task.id, site: task.site, kind: task.kind, level, auto: Boolean(task.auto), windowId: made.id, tabId, startedAt: Date.now() };
   await setAiState(state);
   await chrome.alarms.create(AI_ALARM, { periodInMinutes: 1 });
-  await log('ai', `Asking ${aiName(task.site)} for romva: ${task.kind === 'linkedin' ? 'Find LinkedIn' : 'Find contact info'}.`);
+  const what = task.kind === 'linkedin' ? (state.auto ? 'Quick find (people)' : 'Find people') : 'Find contact info';
+  await log('ai', `Asking ${aiName(task.site)} for romva: ${what}${level === 'light' ? ', light model' : ''}.`);
   askInTab(tabId, askTask(state, task.question)).catch((error) =>
     finishAiTask({ taskId: task.id, error: `Could not work in the ${aiName(task.site)} window: ${error.message}` }),
   );
@@ -120,7 +169,12 @@ async function finishAiTask({ taskId, answer, error, unavailable = false }) {
   const state = await aiState();
   if (!state || state.taskId !== taskId) return;
   if (answer === undefined) {
-    // Signed out, or a "verify you are human" check: the window stays open to sign in there.
+    // Signed out, or a "verify you are human" check: the window stays open to sign in there,
+    // and quick finds wait 30 minutes (romva sends the Telegram alert once).
+    if (unavailable) {
+      await session.set({ aiPausedUntil: Date.now() + PAUSE_MS });
+      if (state.auto) await log('ai', `Quick finds wait 30 minutes: ${aiName(state.site)} could not be used.`);
+    }
     await endAiTask(state, error || 'The AI did not answer.', { keepWindow: unavailable });
     return;
   }
@@ -135,10 +189,35 @@ async function finishAiTask({ taskId, answer, error, unavailable = false }) {
       return;
     }
     await log('ai', `${aiName(state.site)} answered: ${result && result.status === 'found' ? 'found' : result && result.status === 'not_found' ? 'nothing found' : 'done'}.`);
+    await session.set({ aiPausedUntil: 0 });
   } catch (e) {
     await log('error', `Could not hand ${aiName(state.site)}'s answer to romva: ${e.message}`);
   }
   await endAiTask(state, null);
+  void takeNextTask();
+}
+
+/**
+ * The next search waiting for this user (a quick find, or a click romva could
+ * not hand over), when nothing is being asked now. Quiet when signed out,
+ * paused, or romva cannot be reached: the next minute tries again.
+ */
+let taking = false;
+async function takeNextTask() {
+  if (taking) return;
+  taking = true;
+  try {
+    if (!(await signedIn())) return;
+    const now = await aiState();
+    if (now && Date.now() - now.startedAt < AI_LIMIT_MS) return;
+    const { aiPausedUntil = 0 } = await session.get({ aiPausedUntil: 0 });
+    if (Date.now() < aiPausedUntil) return;
+    const next = await api('/api/upwork/ai-tasks/next').catch(() => null);
+    if (!next || !next.task) return;
+    await startAiTask(next.task.id, { auto: Boolean(next.task.auto) }).catch((error) => log('error', `Quick find: ${error.message}`));
+  } finally {
+    taking = false;
+  }
 }
 
 /** Who betaU is signed in as, for the romva page (it searches only for its own account). */
@@ -164,7 +243,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       void log('ai', message.text);
       return false;
     case 'betaU:ai-task':
-      startAiTask(message.taskId).then(sendResponse, (error) => sendResponse({ ok: false, error: error.message }));
+      startAiTask(message.taskId, { auto: false }).then(sendResponse, (error) => sendResponse({ ok: false, error: error.message }));
       return true;
     case 'betaU:who':
       whoAmI().then(sendResponse, (error) => sendResponse({ ok: false, error: error.message }));
@@ -174,7 +253,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 });
 
+// Every minute: a queued search to take.
+chrome.alarms.get(NEXT_ALARM).then((alarm) => alarm || chrome.alarms.create(NEXT_ALARM, { periodInMinutes: 1 }));
+
 chrome.alarms.onAlarm.addListener(async (alarm) => {
+  if (alarm.name === NEXT_ALARM) {
+    void takeNextTask();
+    return;
+  }
   if (alarm.name !== AI_ALARM) return;
   const state = await aiState();
   if (!state) {

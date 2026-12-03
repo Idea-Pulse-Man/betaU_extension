@@ -122,7 +122,12 @@ async function request(server, token, path, { method = 'GET', body } = {}) {
   const res = await fetch(`${server}${path}`, {
     method,
     credentials: 'omit',
-    headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+    // The version: romva's study log compares betaU's rules with what an AI found.
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'X-BetaU-Version': chrome.runtime.getManifest().version,
+      ...(body ? { 'Content-Type': 'application/json' } : {}),
+    },
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = res.status === 204 ? null : await res.json().catch(() => null);
@@ -286,6 +291,8 @@ async function saveTab(tabId, source) {
   if (created) await countSaved();
   await local.set({ lastJob: { at: Date.now(), title: job.title, upworkId: job.upworkId, found, total, missing } });
   await log(created ? 'saved' : 'updated', `${created ? 'Saved' : 'Updated'}: ${job.title}`, { url: job.url, found, total });
+  // romva's quick find for this job, when it waits for betaU (no AI key): taken a moment later.
+  setTimeout(() => void takeNextTask(), 4000);
   return { job, created, found, total, missing };
 }
 
