@@ -204,6 +204,30 @@ View more (12)`;
   assert.equal(P.nameFromReviews(['Great working with Anna.', 'Great working with Mark.']), null);
 });
 
+test('two people on one account: both names', () => {
+  const jorge =
+    'Jorge and Carlos are amazing mentors. They give clear directions and are always open to questions. ' +
+    'I felt supported and appreciated by Jorge and Carlos throughout the process.';
+  assert.equal(P.nameFromReviews([jorge]), 'Jorge and Carlos');
+  assert.equal(P.nameFromReviews(['Thank you Jorge & Carlos!', 'Great working with Carlos and Jorge.']), 'Jorge and Carlos');
+  // Each named alone, and once together: both.
+  assert.equal(P.nameFromReviews(['Great working with Anna.', 'Great working with Mark.', 'Thanks, Anna and Mark.']), 'Anna and Mark');
+  // One is the client most of the time: just that one.
+  assert.equal(P.nameFromReviews(['Working with Anna was great.', 'Thanks Anna!', 'Anna is a great client.', 'Thanks Anna and Mark.']), 'Anna');
+  // Not people.
+  assert.equal(P.nameFromReviews(['Docker and Kubernetes are installed.']), null);
+  assert.equal(P.nameFromReviews(['Worked with Python and Django.']), null);
+  // In the page's history: the pair survives the split into reviews.
+  const history = `Client's recent history (2)
+Website design
+Rating is 5.0 out of 5.
+5.0 Jan 2026 - Feb 2026
+${jorge}
+To freelancer: Maria L. 5.0 Maria was great.
+Billed: $500.00`;
+  assert.equal(P.nameFromHistory(history), 'Jorge and Carlos');
+});
+
 test('the company, only where the description says it', () => {
   assert.equal(P.companyFromDescription('Hello.\nCompany: Acme Robotics LLC\nWe build.'), 'Acme Robotics LLC');
   assert.equal(P.companyFromDescription('At Blue Fern, we sell plants.'), 'Blue Fern');
