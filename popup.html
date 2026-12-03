@@ -17,20 +17,14 @@
     <!-- Signed out -->
     <section id="signin" hidden>
       <h2>Sign in to romva</h2>
-      <p class="muted">Use your romva account. It needs Upwork access.</p>
+      <p class="muted">Paste your Upwork token. An Upwork Admin makes it on romva: Upwork → Tokens.</p>
       <form id="signin-form">
-        <label>Email <input id="email" type="email" autocomplete="email" required /></label>
-        <label>Password <input id="password" type="password" autocomplete="current-password" required /></label>
+        <label>Token <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="rmu_…" required /></label>
+        <button type="submit" id="signin-btn" class="full">Sign in</button>
         <details>
           <summary>Server</summary>
           <label>romva address <input id="server" type="url" placeholder="https://romva.space" /></label>
         </details>
-        <button type="submit" id="signin-btn">Sign in</button>
-      </form>
-      <form id="mfa-form" hidden>
-        <p class="muted">Enter the 6-digit code from your authenticator app.</p>
-        <label>Code <input id="code" inputmode="numeric" maxlength="6" autocomplete="one-time-code" /></label>
-        <button type="submit">Sign in</button>
       </form>
       <p class="error" id="signin-error" hidden></p>
     </section>

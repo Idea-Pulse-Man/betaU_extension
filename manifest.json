@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "betaU",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "romva.space Upwork scraper: saves Upwork jobs (title, description, pay, client) to your romva account, one at a time or by watching a search page.",
   "permissions": ["alarms", "scripting", "storage", "tabs"],
   "host_permissions": [
