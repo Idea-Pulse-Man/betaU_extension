@@ -30,7 +30,7 @@ The romva address is `https://romva.space`. To use a local server, open **Server
 | Save one job | Open a job on Upwork (its own page, or the details panel of a search / Find Work page), then click the green romva button (bottom left; drag it anywhere, the place is remembered), or press **Alt+Shift+S**, or **Save this job** on the dashboard |
 | Watch a page | Open an Upwork search or Find Work page → dashboard (click the betaU icon: a full tab) → **Watch that page** (it follows your last-used Upwork tab). betaU opens each job it has not seen, a few tabs at a time, saves it, closes it, and reloads the page every few minutes for new ones. **Stop watching** on the dashboard, or close that tab |
 | Filters | Dashboard → the **Filters** sidebar on the left (saved as you change it). A watch saves only the jobs that match. **Search Upwork with these and watch** opens an Upwork search made from them and watches it |
-| Watch rules | Dashboard → **Watch rules**: refresh the watched page every 2 / 5 / 10 / 15 / 30 / 60 minutes or any other (2–240, default 10); job tabs open at once 1–5 (default 1) |
+| Watch rules | Dashboard → **Watch rules**: refresh the watched page every 2 / 5 / 10 / 15 / 30 / 60 minutes or any other (2–240, default 10); job tabs open at once 1–5 (default 1); open the next job tab every 4 s (at once) / 10 s / 30 s / 1 / 2 / 5 min or any other (4–600 s), e.g. 5 tabs, one a minute = 5 jobs over 5 minutes; refresh method **Whole page** (reload) or **In the page** (Upwork's own router goes to the address with or without a `/` at the end, so the list loads again without a reload; with no router, that address is loaded) |
 
 A job saved again is updated on romva. Its status and notes there are kept.
 

@@ -63,8 +63,19 @@
             <input id="reload-custom" type="number" min="2" max="240" step="1" aria-label="Refresh every, minutes" /> min
           </label>
         </div>
+        <div class="fp-label">Refresh method</div>
+        <div class="fp-seg" id="method-seg" role="group" aria-label="Refresh method"></div>
+        <p class="muted small" id="method-help"></p>
         <div class="fp-label">Job tabs open at once</div>
         <div class="fp-seg" id="tabs-seg" role="group" aria-label="Job tabs open at once"></div>
+        <div class="fp-label">Open the next job tab every</div>
+        <div class="row">
+          <div class="fp-seg grow" id="gap-seg" role="group" aria-label="Open the next job tab every"></div>
+          <label class="rule-custom" title="Any number of seconds, 4 to 600">
+            <input id="gap-custom" type="number" min="4" max="600" step="1" aria-label="Open the next job tab every, seconds" /> s
+          </label>
+        </div>
+        <p class="muted small" id="rules-say"></p>
         <p class="muted small">Each new job opens in its own tab, is read and saved, then closed. Fewer tabs and a slower refresh are gentler on Upwork.</p>
         <button class="link" id="forget-seen">Forget the jobs this Chrome has seen</button>
       </div>

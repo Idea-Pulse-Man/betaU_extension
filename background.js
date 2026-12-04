@@ -28,10 +28,13 @@ importScripts('lib/upwork-parse.js', 'lib/filter.js');
 const P = self.BetaUParse;
 const F = self.BetaUFilter;
 
-const DEFAULTS = { server: 'https://romva.space', maxTabs: 1, reloadMinutes: 10 };
+const DEFAULTS = { server: 'https://romva.space', maxTabs: 1, reloadMinutes: 10, openGapSeconds: 4, refreshMethod: 'page' };
 const PUMP_ALARM = 'betaU-pump';
+/** The next job tab, when the gap between tabs is longer than the worker may sleep. */
+const PUMP_ONCE_ALARM = 'betaU-pump-once';
 const RELOAD_ALARM = 'betaU-reload';
 const JOB_TAB_TIMEOUT_MS = 90_000;
+/** The shortest gap between two job tabs (Watch rules can make it longer). */
 const OPEN_GAP_MS = 4_000;
 const SEEN_MAX = 20_000;
 const LOG_MAX = 200;
@@ -53,6 +56,9 @@ async function settings() {
     server: String(s.server || DEFAULTS.server).replace(/\/+$/, ''),
     maxTabs: Math.min(5, Math.max(1, Number(s.maxTabs) || 1)),
     reloadMinutes: Math.min(240, Math.max(2, Number(s.reloadMinutes) || 10)),
+    // Watch rules (1.6.2): seconds between opening two job tabs, and how the watched page is refreshed.
+    openGapSeconds: Math.min(600, Math.max(OPEN_GAP_MS / 1000, Math.round(Number(s.openGapSeconds)) || OPEN_GAP_MS / 1000)),
+    refreshMethod: s.refreshMethod === 'soft' ? 'soft' : 'page',
   };
 }
 
@@ -453,6 +459,7 @@ async function stopWatch(why = 'stopped') {
   if (!watch) return;
   await chrome.alarms.clear(RELOAD_ALARM);
   await chrome.alarms.clear(PUMP_ALARM);
+  await chrome.alarms.clear(PUMP_ONCE_ALARM);
   for (const tabId of Object.keys(open)) chrome.tabs.remove(Number(tabId)).catch(() => undefined);
   await chrome.tabs.update(watch.tabId, { autoDiscardable: true }).catch(() => undefined);
   await session.set({ watch: null, queue: [], open: {} });
@@ -513,7 +520,7 @@ async function addToQueue(cards) {
 
 let pumping = false;
 
-/** Opens queued jobs, up to the tab limit, a few seconds apart; drops tabs that took too long. */
+/** Opens queued jobs, up to the tab limit, the Watch rules' gap apart (4 s at least); drops tabs that took too long. */
 async function pump() {
   if (pumping) return;
   pumping = true;
@@ -528,9 +535,14 @@ async function pump() {
         }
       }
       const fresh = await watchState();
-      const { maxTabs } = await settings();
+      const { maxTabs, openGapSeconds } = await settings();
       if (!fresh.queue.length || Object.keys(fresh.open).length >= maxTabs) return;
-      const wait = OPEN_GAP_MS - (Date.now() - lastOpenAt);
+      const wait = openGapSeconds * 1000 - (Date.now() - lastOpenAt);
+      // A long gap (30 s, 1 min, …): an alarm wakes the worker for the next tab, which may sleep meanwhile.
+      if (wait > 20_000) {
+        await chrome.alarms.create(PUMP_ONCE_ALARM, { when: Date.now() + wait });
+        return;
+      }
       if (wait > 0) await new Promise((r) => setTimeout(r, wait));
       const [next, ...rest] = fresh.queue;
       const tab = await chrome.tabs.create({ url: next.url, active: false, windowId: watch.windowId }).catch(() =>
@@ -661,6 +673,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           if (watch) {
             const { reloadMinutes } = await settings();
             await chrome.alarms.create(RELOAD_ALARM, { periodInMinutes: reloadMinutes });
+            // A new gap counts from now on.
+            await chrome.alarms.clear(PUMP_ONCE_ALARM);
+            void pump();
           }
           return { ok: true };
         })(),
@@ -697,6 +712,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === PUMP_ONCE_ALARM) void pump();
   if (alarm.name === PUMP_ALARM) {
     void pump();
     void watchState().then((state) => state.watch && watchBeat(true));
@@ -706,10 +722,47 @@ chrome.alarms.onAlarm.addListener((alarm) => {
       if (!state.watch) return;
       // While jobs are still open or queued, the page waits for them.
       if (state.queue.length || Object.keys(state.open).length) return;
-      chrome.tabs.reload(state.watch.tabId).catch(() => void stopWatch('the watched tab is gone'));
+      void refreshWatched(state.watch.tabId);
     });
   }
 });
+
+/**
+ * The watched page again, by the Watch rules' method: `page` reloads the whole page; `soft` asks Upwork's own
+ * page to go to its address with or without a "/" at the end, so Upwork loads the list again in the page,
+ * without reloading it. When the page has no way to do that, it loads that address instead.
+ */
+async function refreshWatched(tabId) {
+  const { refreshMethod } = await settings();
+  try {
+    if (refreshMethod === 'soft') {
+      const [result] = await chrome.scripting.executeScript({ target: { tabId }, world: 'MAIN', func: softRefresh });
+      if (result?.result === 'page') return;
+      if (result?.result) {
+        await chrome.tabs.update(tabId, { url: result.result });
+        return;
+      }
+    }
+    await chrome.tabs.reload(tabId);
+  } catch {
+    void stopWatch('the watched tab is gone');
+  }
+}
+
+/** In the watched page (MAIN world): the address with its "/" at the end added or taken away, through Upwork's router. */
+function softRefresh() {
+  const url = new URL(location.href);
+  const path = url.pathname.endsWith('/') ? url.pathname.replace(/\/+$/, '') || '/' : `${url.pathname}/`;
+  const target = `${path}${url.search}${url.hash}`;
+  const vueApp = document.querySelector('#__nuxt')?.__vue_app__ || document.querySelector('[data-v-app]')?.__vue_app__;
+  const router = window.$nuxt?.$router || vueApp?.config?.globalProperties?.$router;
+  if (router && typeof router.replace === 'function') {
+    router.replace(target);
+    return 'page';
+  }
+  // No router to ask: the other address, loaded (the background does it).
+  return `${url.origin}${target}`;
+}
 
 // romva's "Open on Upwork": the job's page in a tab right behind romva's, which keeps the focus.
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {

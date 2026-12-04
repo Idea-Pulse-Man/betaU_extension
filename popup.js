@@ -224,6 +224,15 @@ $('forget-seen').addEventListener('click', async () => {
 
 const RELOAD_CHOICES = [2, 5, 10, 15, 30, 60];
 const TAB_CHOICES = [1, 2, 3, 4, 5];
+/** Seconds between two job tabs; 4 is the shortest ("At once"). */
+const GAP_CHOICES = [4, 10, 30, 60, 120, 300];
+const METHODS = ['page', 'soft'];
+const METHOD_NAMES = { page: 'Whole page', soft: 'In the page ( / at the end)' };
+const METHOD_HELP = {
+  page: 'The watched page is reloaded, as when you press F5.',
+  soft: 'Upwork’s page goes to its own address with or without a “/” at the end, so it loads the list again without reloading the page.',
+};
+const gapName = (s) => (s <= 4 ? 'At once' : s < 60 ? `${s} s` : s % 60 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${s / 60} min`);
 
 async function saveRule(key, value) {
   await send({ type: 'betaU:settings', settings: { [key]: value } });
@@ -239,12 +248,28 @@ function segments(box, choices, chosen, label, key) {
 function drawRules(s) {
   segments($('reload-seg'), RELOAD_CHOICES, s.reloadMinutes, (v) => `${v} min`, 'reloadMinutes');
   segments($('tabs-seg'), TAB_CHOICES, s.maxTabs, (v) => String(v), 'maxTabs');
+  segments($('gap-seg'), GAP_CHOICES, s.openGapSeconds, gapName, 'openGapSeconds');
+  segments($('method-seg'), METHODS, s.refreshMethod, (v) => METHOD_NAMES[v], 'refreshMethod');
+  $('method-help').textContent = METHOD_HELP[s.refreshMethod];
+  const gap = $('gap-custom');
+  if (document.activeElement !== gap) gap.value = GAP_CHOICES.includes(s.openGapSeconds) ? '' : String(s.openGapSeconds);
+  gap.placeholder = 'Other';
+  // The rules in one sentence: "Up to 5 job tabs, a new one every 1 min: 5 jobs in about 5 min."
+  const tabs = s.maxTabs;
+  const span = Math.round((tabs * s.openGapSeconds) / 60);
+  $('rules-say').textContent = tabs === 1
+    ? `One job tab at a time${s.openGapSeconds > 4 ? `, the next one ${gapName(s.openGapSeconds)} after the one before` : ''}.`
+    : `Up to ${tabs} job tabs open, a new one ${s.openGapSeconds > 4 ? `every ${gapName(s.openGapSeconds)}` : 'right after another'}${span >= 1 ? `: ${tabs} jobs in about ${span} min` : ''}.`;
   // Another number of minutes: in the box (it shows the one chosen when it is not a segment).
   const custom = $('reload-custom');
   if (document.activeElement !== custom) custom.value = RELOAD_CHOICES.includes(s.reloadMinutes) ? '' : String(s.reloadMinutes);
   custom.placeholder = 'Other';
 }
 
+$('gap-custom').addEventListener('change', (e) => {
+  const v = Math.round(Number(e.target.value));
+  if (Number.isFinite(v) && v >= 4 && v <= 600) void saveRule('openGapSeconds', v);
+});
 $('reload-custom').addEventListener('change', (e) => {
   const v = Math.round(Number(e.target.value));
   if (Number.isFinite(v) && v >= 2 && v <= 240) void saveRule('reloadMinutes', v);
