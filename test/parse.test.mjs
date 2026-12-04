@@ -333,9 +333,28 @@ test('the client’s box and recent history, as shown, for the quick find’s qu
   const history = P.clientHistory(page);
   assert.ok(history.startsWith('Client’s recent history (5)'));
   assert.ok(history.includes('Working with Anna was great.'));
-  assert.ok(history.includes('To freelancer: Bob S.'));
   assert.ok(history.includes('Rating 5 of 5'));
+  assert.ok(history.includes('Mar 2025 - Apr 2025'));
+  // The client's review of the freelancer, and the freelancer's name, are left out.
+  assert.ok(!history.includes('To freelancer'));
+  assert.ok(!history.includes('Bob'));
   assert.ok(!history.includes('Other open jobs'));
+  // The page's other layout: "To freelancer:" on the review's own line.
+  const inline = P.clientHistory(`Client's recent history (2)
+Ecommerce website content
+5.0 Allan is one of the best clients I have ever worked with.
+To freelancer: Junaise B.
+Rating is 5 out of 5.
+5.0 I have worked with Junaise for a few years.
+Jun 2024 - May 2025
+Billed: $554.24
+Market research
+5.0 Allan is such a fantastic client.
+To freelancer: Peiting L. 5.0 Excellent sourcing agent.
+Nov 2022 - Jan 2025`);
+  assert.ok(inline.includes('Allan is one of the best clients'));
+  assert.ok(inline.includes('Allan is such a fantastic client.'));
+  assert.ok(!/Junaise|Peiting|To freelancer|sourcing agent/.test(inline));
   assert.equal(P.aboutClient('no box'), null);
   assert.equal(P.clientHistory('no reviews'), null);
 });
