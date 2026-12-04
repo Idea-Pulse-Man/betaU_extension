@@ -2,7 +2,8 @@
  * betaU on romva.space: tells the page that betaU is here (`<html data-betau>`)
  * and whose it is, and passes on a search the user started there — only its id:
  * betaU reads the question from romva itself, with its own token (ai.js). The
- * page cannot make betaU ask anything else. Nothing else happens here.
+ * page cannot make betaU ask anything else. It also opens an Upwork job's page
+ * in a tab behind romva's (romva keeps the focus). Nothing else happens here.
  */
 (function () {
   'use strict';
@@ -12,6 +13,7 @@
   document.documentElement.dataset.betau = chrome.runtime.getManifest().version;
 
   const TASK_ID = /^[0-9a-f-]{36}$/i;
+  const UPWORK_URL = /^https:\/\/www\.upwork\.com\//i;
 
   function send(message, done) {
     try {
@@ -32,6 +34,8 @@
     if (type === 'betaU-who') send({ type: 'betaU:who' }, answer);
     else if (type === 'betaU-ai-task' && TASK_ID.test(String(event.data.taskId || ''))) {
       send({ type: 'betaU:ai-task', taskId: event.data.taskId }, answer);
+    } else if (type === 'betaU-open-tab' && UPWORK_URL.test(String(event.data.url || ''))) {
+      send({ type: 'betaU:open-tab', url: String(event.data.url) }, answer);
     }
   });
 })();
