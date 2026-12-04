@@ -173,3 +173,9 @@ body.dashboard #signin { max-width: 420px; margin: 40px auto; }
 .fp-info { margin-top: 6px; font-size: 12px; }
 .fp-info summary { color: var(--accent); font-size: 12px; }
 .fp-info p { margin: 4px 0 0; color: var(--muted); }
+
+/* Watch rules (1.6.1): the filters' segments */
+.watch-rules .fp-label { margin-top: 12px; }
+.watch-rules .row { align-items: stretch; }
+.rule-custom { display: inline-flex; align-items: center; gap: 6px; margin: 0; color: var(--muted); white-space: nowrap; }
+.rule-custom input { width: 72px; margin: 0; display: inline-block; }

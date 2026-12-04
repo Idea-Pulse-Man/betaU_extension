@@ -30,7 +30,7 @@ The romva address is `https://romva.space`. To use a local server, open **Server
 | Save one job | Open a job on Upwork (its own page, or the details panel of a search / Find Work page), then click the green romva button (bottom left; drag it anywhere, the place is remembered), or press **Alt+Shift+S**, or **Save this job** on the dashboard |
 | Watch a page | Open an Upwork search or Find Work page → dashboard (click the betaU icon: a full tab) → **Watch that page** (it follows your last-used Upwork tab). betaU opens each job it has not seen, a few tabs at a time, saves it, closes it, and reloads the page every few minutes for new ones. **Stop watching** on the dashboard, or close that tab |
 | Filters | Dashboard → the **Filters** sidebar on the left (saved as you change it). A watch saves only the jobs that match. **Search Upwork with these and watch** opens an Upwork search made from them and watches it |
-| Settings | Popup → **Watch settings**: tabs at once (1–5, default 1), reload every 5–60 minutes (default 10) |
+| Watch rules | Dashboard → **Watch rules**: refresh the watched page every 2 / 5 / 10 / 15 / 30 / 60 minutes or any other (2–240, default 10); job tabs open at once 1–5 (default 1) |
 
 A job saved again is updated on romva. Its status and notes there are kept.
 
@@ -126,7 +126,7 @@ betaU saves a job in this order:
    nothing (never over what they found), adds the people, and asks nothing more for the job.
 
 No question (quick find Off, an API key romva uses itself, the job searched before, the client known from another job,
-or an older romva): the job is saved at once, as before. Jobs wait one at a time, 15 at most, 30 minutes at most; the AI
+or an older romva): the job is saved at once, as before. Jobs wait one at a time per AI, 15 at most, 30 minutes at most; the AI
 has 5 minutes per job. A signed-out AI, a full list or a long wait: the job is saved right away with the reason
 (`quickFind: { site, failed }`), shown on romva as the quick find's failure. A watch closes each job's tab when it is
 read; its job is saved when its AI answers. A search you start on romva goes first; the waiting job goes back in line.
@@ -149,7 +149,7 @@ choices above are only used with an older romva that sends none.
 Every call says betaU's version (`X-BetaU-Version`): romva's study log notes the jobs where an AI found the client's
 name, company or website in the job's own text and these rules missed it, so the next betaU can find them without AI.
 
-One search at a time, 10 minutes at most. When the AI is signed out, or wants a "verify you are human" check, the window
+One search per AI at a time, 10 minutes at most; different AIs run side by side (1.6.1: a Gemini quick find does not wait for a ChatGPT Find people). When the AI is signed out, or wants a "verify you are human" check, the window
 stays open: sign in there and search again. Sign in to your AIs in this Chrome first.
 
 `lib/ai-ask.js` is altv's `ai-ask.js` with betaU's own message names. After altv's changes, make it again with

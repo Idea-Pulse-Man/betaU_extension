@@ -95,8 +95,7 @@ async function render() {
   $('level').textContent = `Token${label ? ` “${label}”` : ''} works until ${new Date(expiresAt).toLocaleDateString()}`;
   $('level').classList.toggle('error', daysLeft <= 7);
   $('open-romva').href = `${status.settings.server}/upwork/jobs`;
-  $('max-tabs').value = String(status.settings.maxTabs);
-  $('reload').value = String(status.settings.reloadMinutes);
+  drawRules(status.settings);
 
   const tab = await upworkTab();
   const v = await tabView(tab);
@@ -221,12 +220,35 @@ $('forget-seen').addEventListener('click', async () => {
   const result = await send({ type: 'betaU:forget-seen' });
   alert(`Done. ${result?.known ?? 0} jobs already on romva will still be skipped.`);
 });
-for (const [id, key] of [['max-tabs', 'maxTabs'], ['reload', 'reloadMinutes']]) {
-  $(id).addEventListener('change', async (e) => {
-    await send({ type: 'betaU:settings', settings: { [key]: Number(e.target.value) } });
-    await render();
-  });
+// ------------------------------------------------------------------ watch rules (1.6.1: the filters' style)
+
+const RELOAD_CHOICES = [2, 5, 10, 15, 30, 60];
+const TAB_CHOICES = [1, 2, 3, 4, 5];
+
+async function saveRule(key, value) {
+  await send({ type: 'betaU:settings', settings: { [key]: value } });
+  await render();
 }
+
+/** One of: segments, the chosen one green. */
+function segments(box, choices, chosen, label, key) {
+  box.replaceChildren(...choices.map((v) =>
+    el('button', { type: 'button', class: v === chosen ? 'on' : '', 'aria-pressed': String(v === chosen), onclick: () => saveRule(key, v) }, label(v))));
+}
+
+function drawRules(s) {
+  segments($('reload-seg'), RELOAD_CHOICES, s.reloadMinutes, (v) => `${v} min`, 'reloadMinutes');
+  segments($('tabs-seg'), TAB_CHOICES, s.maxTabs, (v) => String(v), 'maxTabs');
+  // Another number of minutes: in the box (it shows the one chosen when it is not a segment).
+  const custom = $('reload-custom');
+  if (document.activeElement !== custom) custom.value = RELOAD_CHOICES.includes(s.reloadMinutes) ? '' : String(s.reloadMinutes);
+  custom.placeholder = 'Other';
+}
+
+$('reload-custom').addEventListener('change', (e) => {
+  const v = Math.round(Number(e.target.value));
+  if (Number.isFinite(v) && v >= 2 && v <= 240) void saveRule('reloadMinutes', v);
+});
 
 render();
 setInterval(() => {

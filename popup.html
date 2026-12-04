@@ -54,22 +54,20 @@
 
       <div class="card" id="last" hidden></div>
 
-      <details class="card">
-        <summary>Watch settings</summary>
-        <label class="inline">Tabs at once
-          <select id="max-tabs">
-            <option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option>
-          </select>
-        </label>
-        <label class="inline">Reload the page every
-          <select id="reload">
-            <option value="5">5 min</option><option value="10">10 min</option><option value="15">15 min</option>
-            <option value="30">30 min</option><option value="60">60 min</option>
-          </select>
-        </label>
-        <p class="muted small">Fewer tabs and a slower reload are gentler on Upwork.</p>
+      <div class="card watch-rules">
+        <b>Watch rules</b>
+        <div class="fp-label">Refresh the watched page every</div>
+        <div class="row">
+          <div class="fp-seg grow" id="reload-seg" role="group" aria-label="Refresh every"></div>
+          <label class="rule-custom" title="Any number of minutes, 2 to 240">
+            <input id="reload-custom" type="number" min="2" max="240" step="1" aria-label="Refresh every, minutes" /> min
+          </label>
+        </div>
+        <div class="fp-label">Job tabs open at once</div>
+        <div class="fp-seg" id="tabs-seg" role="group" aria-label="Job tabs open at once"></div>
+        <p class="muted small">Each new job opens in its own tab, is read and saved, then closed. Fewer tabs and a slower refresh are gentler on Upwork.</p>
         <button class="link" id="forget-seen">Forget the jobs this Chrome has seen</button>
-      </details>
+      </div>
 
       <a id="open-romva" href="#" target="_blank" rel="noreferrer">Open Upwork Jobs on romva</a>
       </div>
