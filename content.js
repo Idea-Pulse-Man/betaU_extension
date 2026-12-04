@@ -104,7 +104,11 @@
     const root = jobRoot(v.panel);
     const visible = P.fromText(text(root));
     // The client's reviews can be drawn outside the job's own part of a full page.
-    if (!visible.clientName && !v.panel) visible.clientName = P.nameFromHistory(text(document.body));
+    if (!visible.clientName && !v.panel) {
+      const names = P.namesFromHistory(text(document.body));
+      visible.clientName = names[0] || null;
+      if (names.length) visible.clientNames = names;
+    }
     return { upworkId: v.id, panel: v.panel, dom: readDom(root, v.panel), text: visible };
   }
 

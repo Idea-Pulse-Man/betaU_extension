@@ -201,31 +201,46 @@ View more (12)`;
   assert.equal(P.nameFromHistory('no reviews here'), null);
   assert.equal(P.nameFromReviews(['It was a pleasure working with José-Luis!']), 'José-Luis');
   assert.equal(P.nameFromReviews(['Docker was installed on day one.', 'Communication was easy, great client.']), null);
-  assert.equal(P.nameFromReviews(['Great working with Anna.', 'Great working with Mark.']), null);
 });
 
-test('two people on one account: both names', () => {
+test("the client's people: the newest 3, newest first", () => {
   const jorge =
     'Jorge and Carlos are amazing mentors. They give clear directions and are always open to questions. ' +
     'I felt supported and appreciated by Jorge and Carlos throughout the process.';
-  assert.equal(P.nameFromReviews([jorge]), 'Jorge and Carlos');
-  assert.equal(P.nameFromReviews(['Thank you Jorge & Carlos!', 'Great working with Carlos and Jorge.']), 'Jorge and Carlos');
-  // Each named alone, and once together: both.
-  assert.equal(P.nameFromReviews(['Great working with Anna.', 'Great working with Mark.', 'Thanks, Anna and Mark.']), 'Anna and Mark');
-  // One is the client most of the time: just that one.
-  assert.equal(P.nameFromReviews(['Working with Anna was great.', 'Thanks Anna!', 'Anna is a great client.', 'Thanks Anna and Mark.']), 'Anna');
+  // Two people on one account: both, as written.
+  assert.deepEqual(P.namesFromReviews([jorge]), ['Jorge', 'Carlos']);
+  assert.equal(P.nameFromReviews([jorge]), 'Jorge');
+  assert.deepEqual(P.namesFromReviews(['Thank you Jorge & Carlos!', 'Great working with Carlos and Jorge.']), ['Jorge', 'Carlos']);
+  // Reviews come newest first: the newest person first, then the older ones.
+  assert.deepEqual(P.namesFromReviews(['Great working with Anna.', 'Great working with Mark.']), ['Anna', 'Mark']);
+  assert.deepEqual(
+    P.namesFromReviews(['Thanks Eva!', 'Working with Tom was great.', 'Thanks Anna.', 'Thank you Mark.', 'Thanks Eva, again.']),
+    ['Eva', 'Tom', 'Anna'],
+  );
+  // Named once, weakly ("Mark was…" with nothing about a person): not counted.
+  assert.deepEqual(P.namesFromReviews(['Working with Anna was great.', 'Mark was there.']), ['Anna']);
   // Not people.
-  assert.equal(P.nameFromReviews(['Docker and Kubernetes are installed.']), null);
-  assert.equal(P.nameFromReviews(['Worked with Python and Django.']), null);
-  // In the page's history: the pair survives the split into reviews.
+  assert.deepEqual(P.namesFromReviews(['Docker and Kubernetes are installed.']), []);
+  assert.deepEqual(P.namesFromReviews(['Worked with Python and Django.']), []);
+  // In the page's history: newest entry first; the freelancers' own names are left out.
   const history = `Client's recent history (2)
 Website design
 Rating is 5.0 out of 5.
 5.0 Jan 2026 - Feb 2026
 ${jorge}
 To freelancer: Maria L. 5.0 Maria was great.
-Billed: $500.00`;
-  assert.equal(P.nameFromHistory(history), 'Jorge and Carlos');
+Billed: $500.00
+Logo design
+5.0 Mar 2025 - Apr 2025
+It was a pleasure working with Sofia!
+To freelancer: Leo K. 5.0 Thanks Leo.`;
+  assert.deepEqual(P.namesFromHistory(history), ['Jorge', 'Carlos', 'Sofia']);
+  assert.equal(P.nameFromHistory(history), 'Jorge');
+  const job = P.merge({ title: 'A' }, P.fromText(history));
+  assert.equal(job.clientName, 'Jorge');
+  assert.deepEqual(job.clientNames, ['Jorge', 'Carlos', 'Sofia']);
+  // No names: no list.
+  assert.equal(P.merge({ title: 'A' }, { clientNames: [] }).clientNames, undefined);
 });
 
 test('the company, only where the description says it', () => {
