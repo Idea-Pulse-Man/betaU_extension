@@ -227,10 +227,10 @@ const TAB_CHOICES = [1, 2, 3, 4, 5];
 /** Seconds between two job tabs; 4 is the shortest ("At once"). */
 const GAP_CHOICES = [4, 10, 30, 60, 120, 300];
 const METHODS = ['page', 'soft'];
-const METHOD_NAMES = { page: 'Whole page', soft: 'In the page ( / at the end)' };
+const METHOD_NAMES = { page: 'Whole page', soft: 'Search box ( / )' };
 const METHOD_HELP = {
   page: 'The watched page is reloaded, as when you press F5.',
-  soft: 'Upwork’s page goes to its own address with or without a “/” at the end, so it loads the list again without reloading the page.',
+  soft: 'betaU writes “/” (next time “\\”) at the end of the page’s search box and presses Enter, so Upwork searches again without reloading the page. Upwork ignores the sign, so the jobs stay the same. On a page with no search box (the Find Work feed), the page is reloaded.',
 };
 const gapName = (s) => (s <= 4 ? 'At once' : s < 60 ? `${s} s` : s % 60 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${s / 60} min`);
 

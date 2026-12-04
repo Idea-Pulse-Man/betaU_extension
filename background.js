@@ -728,9 +728,10 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 });
 
 /**
- * The watched page again, by the Watch rules' method: `page` reloads the whole page; `soft` asks Upwork's own
- * page to go to its address with or without a "/" at the end, so Upwork loads the list again in the page,
- * without reloading it. When the page has no way to do that, it loads that address instead.
+ * The watched page again, by the Watch rules' method: `page` reloads the whole page; `soft` (1.6.3) writes
+ * "/" or "\" at the end of the page's search box and searches, as a person would, so Upwork loads the list
+ * again without reloading the page. Upwork ignores the sign, so the jobs found stay the same. When the search
+ * does not start, the same search is loaded as an address; a page with no search box is reloaded.
  */
 async function refreshWatched(tabId) {
   const { refreshMethod } = await settings();
@@ -749,19 +750,44 @@ async function refreshWatched(tabId) {
   }
 }
 
-/** In the watched page (MAIN world): the address with its "/" at the end added or taken away, through Upwork's router. */
-function softRefresh() {
+/**
+ * In the watched page (MAIN world): the search box gets "/" at its end, or "\" when it ends with "/" already,
+ * and Enter. Gives 'page' when Upwork searched, the search's address when it did not, '' off a search page.
+ */
+async function softRefresh() {
+  if (!/\/search\/jobs/.test(location.pathname)) return '';
+  const visible = (el) => el.offsetParent !== null && !el.disabled;
+  const boxes = [...document.querySelectorAll('input[type="search"], input[type="text"], input:not([type])')].filter(
+    (el) => visible(el) && /search/i.test(`${el.placeholder} ${el.getAttribute('aria-label')} ${el.name} ${el.id} ${el.dataset.test || ''}`),
+  );
+  // The box above the list, not the one in Upwork's top bar.
+  const box = boxes.find((el) => !el.closest('header, nav, [role="banner"]')) || null;
   const url = new URL(location.href);
-  const path = url.pathname.endsWith('/') ? url.pathname.replace(/\/+$/, '') || '/' : `${url.pathname}/`;
-  const target = `${path}${url.search}${url.hash}`;
-  const vueApp = document.querySelector('#__nuxt')?.__vue_app__ || document.querySelector('[data-v-app]')?.__vue_app__;
-  const router = window.$nuxt?.$router || vueApp?.config?.globalProperties?.$router;
-  if (router && typeof router.replace === 'function') {
-    router.replace(target);
-    return 'page';
+  const now = box ? box.value : url.searchParams.get('q') || '';
+  const base = now.replace(/\s*[\\/]+$/, '');
+  const sign = /\/$/.test(now) ? '\\' : '/';
+  const next = base ? `${base} ${sign}` : sign;
+  url.searchParams.set('q', next);
+  if (!box) return url.href;
+
+  const before = location.href;
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+  box.focus();
+  setter.call(box, next);
+  box.dispatchEvent(new Event('input', { bubbles: true }));
+  box.dispatchEvent(new Event('change', { bubbles: true }));
+  const key = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true };
+  for (const type of ['keydown', 'keypress', 'keyup']) box.dispatchEvent(new KeyboardEvent(type, key));
+  const moved = () => new Promise((done) => setTimeout(() => done(location.href !== before), 2500));
+  if (await moved()) return 'page';
+  // Enter did nothing: the box's own search button, then the address.
+  const scope = box.form || box.closest('[role="search"], [class*="search" i]') || box.parentElement;
+  const button = scope?.querySelector('button[type="submit"], button[aria-label*="search" i], button[data-test*="search" i]');
+  if (button) {
+    button.click();
+    if (await moved()) return 'page';
   }
-  // No router to ask: the other address, loaded (the background does it).
-  return `${url.origin}${target}`;
+  return url.href;
 }
 
 // romva's "Open on Upwork": the job's page in a tab right behind romva's, which keeps the focus.
