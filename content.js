@@ -102,14 +102,21 @@
     const v = view();
     if (v.kind !== 'job') return { upworkId: null };
     const root = jobRoot(v.panel);
-    const visible = P.fromText(text(root));
+    const own = text(root);
+    const visible = P.fromText(own);
     // The client's reviews can be drawn outside the job's own part of a full page.
+    const body = v.panel ? '' : text(document.body);
     if (!visible.clientName && !v.panel) {
-      const names = P.namesFromHistory(text(document.body));
+      const names = P.namesFromHistory(body);
       visible.clientName = names[0] || null;
       if (names.length) visible.clientNames = names;
     }
-    return { upworkId: v.id, panel: v.panel, dom: readDom(root, v.panel), text: visible };
+    // For the quick find's question only (never kept): the client's box and their reviews, as shown.
+    const context = {
+      about: P.aboutClient(own) || P.aboutClient(body),
+      reviews: P.clientHistory(own) || P.clientHistory(body),
+    };
+    return { upworkId: v.id, panel: v.panel, dom: readDom(root, v.panel), text: visible, context };
   }
 
   /** Opens every review of the client ("View more"), so the next read has them all. */

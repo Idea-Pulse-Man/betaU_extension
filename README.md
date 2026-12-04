@@ -90,9 +90,28 @@ in a new window of this Chrome:
 4. It hands the answer to romva (`POST /api/upwork/ai-tasks/:id/answer`) and closes the window. romva checks it. An answer
    that is not the JSON asked for is asked for once more, in a new chat.
 
-### The quick find (1.4.0)
+### The quick find before the save (1.5.0)
 
-After each job is saved (a watch's too), romva finds the job poster and the company's CEO or founders without AI, then
+betaU saves a job in this order:
+
+1. It reads the job by its rules (no AI): the job, the client's box ("About the client": payment, rating, place, jobs
+   posted, hire rate, open jobs, spent, hires, average rate, hours, company size, member since) and all their reviews.
+2. It asks romva what to ask your quick-find AI (`POST /api/upwork/quick-find/question`). The question has the title,
+   description, the client's box and numbers, and their reviews, and asks for the poster's name, company, city and
+   country, and the poster's and the company's CEO or founders with LinkedIn, email and phone.
+3. It asks that AI in a window that does not take the focus, then sends the job **once**, with the answer
+   (`quickFind: { site, answer }`). romva fills the poster's name, company, city and country where the rules found
+   nothing (never over what they found), adds the people, and asks nothing more for the job.
+
+No question (quick find Off, an API key romva uses itself, the job searched before, the client known from another job,
+or an older romva): the job is saved at once, as before. Jobs wait one at a time, 15 at most, 30 minutes at most; the AI
+has 5 minutes per job. A signed-out AI, a full list or a long wait: the job is saved right away with the reason
+(`quickFind: { site, failed }`), shown on romva as the quick find's failure. A watch closes each job's tab when it is
+read; its job is saved when its AI answers. A search you start on romva goes first; the waiting job goes back in line.
+
+### The quick find romva queues (1.4.0, older betaU)
+
+For a job saved without the question above (an older betaU), after each save romva finds the job poster and the company's CEO or founders without AI, then
 asks your quick-find AI (Gemini unless you chose another on My profile, or Off) at the **light** level. With that AI's key
 romva asks it itself; without one, the search waits for betaU. betaU takes it a few seconds after the save, and every
 minute (`GET /api/upwork/ai-tasks/next`), in a window that does not take the focus, with a light model: ChatGPT GPT-6 at

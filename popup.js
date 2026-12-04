@@ -109,7 +109,7 @@ async function render() {
       save.disabled = true;
       save.textContent = 'Saving…';
       const result = await send({ type: 'betaU:save', tabId: tab.id });
-      save.textContent = result?.ok ? (result.created ? 'Saved' : 'Updated') : 'Save this job to romva';
+      save.textContent = result?.ok ? (result.waiting ? 'Asking the AI, then saving' : result.created ? 'Saved' : 'Updated') : 'Save this job to romva';
       save.disabled = false;
       await render();
     });

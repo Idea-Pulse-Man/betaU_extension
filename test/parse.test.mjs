@@ -289,3 +289,53 @@ test('the client’s name after a longer thank you', () => {
   assert.equal(name('Thanks for the project, Looking forward to more.'), null);
   assert.equal(name('Thanks for the great job, Neha.'), null);
 });
+
+test('the client’s box and recent history, as shown, for the quick find’s question', () => {
+  const page = [
+    'Send a proposal for: 16 Connects',
+    'About the client',
+    'Payment method verified',
+    'Rating is 5.0 out of 5.',
+    '5.0',
+    '4.99 of 5 reviews',
+    'United States',
+    'Jacksonville 10:00 PM',
+    '19 jobs posted',
+    '90% hire rate, 2 open jobs',
+    '$23K total spent',
+    '21 hires, 8 active',
+    '$17.56 /hr avg hourly rate paid',
+    '1,294 hours',
+    'Mid-sized company (10-99 people)',
+    'Member since Mar 9, 2020',
+    'Job link',
+    'https://www.upwork.com/jobs/~01abc',
+    'Client’s recent history (5)',
+    'Landing page',
+    'Rating is 5 out of 5.',
+    '5.0',
+    'Working with Anna was great.',
+    'To freelancer: Bob S.',
+    'Rating is 5 out of 5.',
+    'Great work, Bob.',
+    'Mar 2025 - Apr 2025',
+    'Billed: $500.00',
+    'Other open jobs by this Client (2)',
+    'Logo design',
+  ].join('\n');
+  const about = P.aboutClient(page);
+  assert.ok(about.startsWith('Payment method verified'));
+  assert.ok(about.includes('Jacksonville 10:00 PM'));
+  assert.ok(about.includes('90% hire rate, 2 open jobs'));
+  assert.ok(about.includes('21 hires, 8 active'));
+  assert.ok(about.endsWith('Member since Mar 9, 2020'));
+  assert.ok(!about.includes('Job link'));
+  const history = P.clientHistory(page);
+  assert.ok(history.startsWith('Client’s recent history (5)'));
+  assert.ok(history.includes('Working with Anna was great.'));
+  assert.ok(history.includes('To freelancer: Bob S.'));
+  assert.ok(history.includes('Rating 5 of 5'));
+  assert.ok(!history.includes('Other open jobs'));
+  assert.equal(P.aboutClient('no box'), null);
+  assert.equal(P.clientHistory('no reviews'), null);
+});

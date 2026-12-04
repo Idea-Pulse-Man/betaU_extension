@@ -18,8 +18,9 @@
  * - While a page is watched, romva hears from betaU every minute (POST
  *   /api/upwork/watch), and once when the watch stops: a stop the user did not
  *   ask for (the tab closed, signed out of Upwork) is a Telegram alert there.
- * - ai.js: an AI asked in a new window, for a search the user started on romva.
- *   Reading and saving jobs uses no AI.
+ * - ai.js: an AI asked in a new window: the quick find of a job betaU read,
+ *   before it is saved (saveTab), and a search the user started on romva.
+ *   Reading jobs uses no AI.
  */
 importScripts('lib/upwork-parse.js', 'lib/filter.js');
 const P = self.BetaUParse;
@@ -257,6 +258,9 @@ async function readJob(tabId) {
   const job = P.merge(stateForThis, fromPage?.dom, fromPage?.text);
   job.upworkId = id || job.upworkId;
   job.url = job.upworkId ? P.jobUrl(job.upworkId) : tab.url;
+  // The client's box and reviews as shown: for the quick find's question, not kept by romva.
+  const context = fromPage?.context;
+  if (context && (context.about || context.reviews)) job.context = { about: context.about || null, reviews: context.reviews || null };
   return job;
 }
 
@@ -277,6 +281,16 @@ async function withAllReviews(tabId, job) {
   }
 }
 
+/**
+ * Saving a job, in this order (1.5.0):
+ * 1. read it on the page by betaU's rules (no AI): the job, the client's box, all their reviews;
+ * 2. ask romva what to ask the quick-find AI (POST /api/upwork/quick-find/question): the
+ *    title, description, client box, numbers and reviews, for the poster's name, company,
+ *    city and people. No question (quick find off, a key romva uses, searched before, an
+ *    older romva): saved at once, as before;
+ * 3. ask that AI in betaU's window (ai.js), then send the job ONCE, with the answer
+ *    (or why there is none). romva asks nothing more for it.
+ */
 async function saveTab(tabId, source) {
   let job = await readJob(tabId);
   const problem = P.problem(job);
@@ -284,14 +298,43 @@ async function saveTab(tabId, source) {
   const unmatched = source === 'watch' ? F.check(job, await currentFilter()) : null;
   if (unmatched) return { job, unmatched };
   job = await withAllReviews(tabId, job);
+  const ask = await quickFindAsk(job);
+  if (ask) {
+    const waiting = await waitBeforeSave({ job, source, ask, tabId: source === 'page' ? tabId : null });
+    if (waiting.ok) {
+      // Seen now: the watch does not open it again while it waits.
+      await markSeen([job.upworkId]);
+      await log('ai', `Read: ${job.title}. Asking ${aiName(ask.site)} about the client, then saving.`, { url: job.url });
+      return { job, waiting: true, site: ask.site };
+    }
+    return sendJob(job, source, { site: ask.site, failed: waiting.why });
+  }
+  return sendJob(job, source);
+}
+
+/** What romva wants the quick-find AI asked about this job before it is saved, or null (save at once). */
+async function quickFindAsk(job) {
+  try {
+    const result = await api('/api/upwork/quick-find/question', { method: 'POST', body: { job } });
+    const ask = result && result.ask;
+    return ask && ask.site && ask.question ? ask : null;
+  } catch {
+    // An older romva, or unreachable for a moment: saved as before.
+    return null;
+  }
+}
+
+/** The job to romva, once: with the quick find's answer, or why there is none (`quickFind`), when betaU asked. */
+async function sendJob(job, source, quickFind = null) {
   const { found, total, missing } = P.coverage(job);
-  const result = await api('/api/upwork/jobs', { method: 'POST', body: { jobs: [{ ...job, source }] } });
+  const result = await api('/api/upwork/jobs', { method: 'POST', body: { jobs: [{ ...job, source, ...(quickFind ? { quickFind } : {}) }] } });
   await markSeen([job.upworkId]);
   const created = result?.created > 0;
   if (created) await countSaved();
   await local.set({ lastJob: { at: Date.now(), title: job.title, upworkId: job.upworkId, found, total, missing } });
-  await log(created ? 'saved' : 'updated', `${created ? 'Saved' : 'Updated'}: ${job.title}`, { url: job.url, found, total });
-  // romva's quick find for this job, when it waits for betaU (no AI key): taken a moment later.
+  const how = quickFind ? (quickFind.answer ? ` (with ${aiName(quickFind.site)}'s find)` : ` (${aiName(quickFind.site)}: ${quickFind.failed})`) : '';
+  await log(created ? 'saved' : 'updated', `${created ? 'Saved' : 'Updated'}: ${job.title}${how}`, { url: job.url, found, total });
+  // A search romva still queues for betaU (an older flow, a click on romva): taken a moment later.
   setTimeout(() => void takeNextTask(), 4000);
   return { job, created, found, total, missing };
 }
@@ -306,7 +349,12 @@ async function toast(tabId, text, error = false) {
 
 async function saveFromUser(tabId) {
   try {
-    const { job, created, found, total } = await saveTab(tabId, 'page');
+    const saved = await saveTab(tabId, 'page');
+    if (saved.waiting) {
+      await toast(tabId, `Asking ${aiName(saved.site)} about the client first: saved to romva when it answers. ${saved.job.title}`);
+      return { ok: true, waiting: true, title: saved.job.title };
+    }
+    const { job, created, found, total } = saved;
     await toast(tabId, `${created ? 'Saved to romva' : 'Updated on romva'}: ${job.title} (${found} of ${total} details)`);
     return { ok: true, created, title: job.title, found, total };
   } catch (error) {
