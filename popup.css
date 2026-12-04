@@ -79,3 +79,19 @@ details summary { cursor: pointer; color: var(--muted); }
 .stats { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; text-align: center; margin: 8px 0; }
 .stats div { font-size: 12px; white-space: nowrap; background: var(--bg); border-radius: 6px; padding: 4px; }
 .stats b { display: block; font-size: 15px; }
+
+/* The dashboard: a full tab (1.5.3; it was the side panel). The filters page shares the rest of this file. */
+body.dashboard { max-width: 1200px; margin: 0 auto; padding: 20px 24px 32px; font-size: 14px; }
+body.dashboard header { margin-bottom: 16px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
+body.dashboard header strong { font-size: 18px; }
+body.dashboard #signin { max-width: 420px; margin: 40px auto; }
+.dashboard .columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 20px; align-items: start; }
+.dashboard .column > .card:first-child, .dashboard .column > .row:first-child { margin-top: 0; }
+.dashboard .activity { margin: 0; position: sticky; top: 16px; }
+.dashboard .activity h3 { margin-top: 0; font-size: 14px; }
+.dashboard #log { max-height: calc(100vh - 140px); }
+.dashboard .tab-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 800px) {
+  .dashboard .columns { grid-template-columns: 1fr; }
+  .dashboard .activity { position: static; }
+}

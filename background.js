@@ -70,7 +70,7 @@ async function countSaved() {
   await paintBadge();
 }
 
-/** No number on the toolbar icon (the user's choice): clears one an older version left. Today's count is in the side panel. */
+/** No number on the toolbar icon (the user's choice): clears one an older version left. Today's count is on the dashboard. */
 async function paintBadge() {
   await chrome.action.setBadgeText({ text: '' });
 }
@@ -708,8 +708,20 @@ chrome.commands.onCommand.addListener(async (command, tab) => {
   if (target?.id && /upwork\.com/.test(target.url || '')) void saveFromUser(target.id);
 });
 
-// The toolbar icon opens betaU as Chrome's side panel (on the right), not a popup.
-chrome.sidePanel?.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => undefined);
+/**
+ * The toolbar icon opens betaU's dashboard as a full tab (1.5.3; it was a side
+ * panel): the one already open is brought to the front instead of a second one.
+ */
+const DASHBOARD = chrome.runtime.getURL('popup.html');
+chrome.action.onClicked.addListener(async () => {
+  const [open] = await chrome.tabs.query({ url: DASHBOARD }).catch(() => []);
+  if (open?.id) {
+    await chrome.tabs.update(open.id, { active: true });
+    await chrome.windows.update(open.windowId, { focused: true }).catch(() => undefined);
+  } else {
+    await chrome.tabs.create({ url: DASHBOARD, active: true });
+  }
+});
 
 chrome.runtime.onStartup.addListener(() => void paintBadge());
 /**

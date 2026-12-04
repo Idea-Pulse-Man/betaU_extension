@@ -2,10 +2,10 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <title>betaU</title>
+    <title>betaU dashboard</title>
     <link rel="stylesheet" href="popup.css" />
   </head>
-  <body>
+  <body class="dashboard">
     <header>
       <img src="icons/icon32.png" alt="" width="22" height="22" />
       <strong>betaU</strong>
@@ -29,8 +29,10 @@
       <p class="error" id="signin-error" hidden></p>
     </section>
 
-    <!-- Signed in -->
+    <!-- Signed in: the dashboard, a full tab (1.5.3) -->
     <section id="main" hidden>
+      <div class="columns">
+      <div class="column">
       <div class="row">
         <div class="grow">
           <div id="who"></div>
@@ -71,13 +73,17 @@
         <button class="link" id="forget-seen">Forget the jobs this Chrome has seen</button>
       </details>
 
-      <div class="row">
-        <h3 class="grow">Activity</h3>
-        <button class="link" id="clear-log">Clear</button>
-      </div>
-      <ol id="log"></ol>
-
       <a id="open-romva" href="#" target="_blank" rel="noreferrer">Open Upwork Jobs on romva</a>
+      </div>
+
+      <div class="column card activity">
+        <div class="row">
+          <h3 class="grow">Activity</h3>
+          <button class="link" id="clear-log">Clear</button>
+        </div>
+        <ol id="log"></ol>
+      </div>
+      </div>
     </section>
 
     <script src="popup.js"></script>

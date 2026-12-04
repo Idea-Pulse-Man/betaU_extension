@@ -1,4 +1,4 @@
-/* betaU popup: sign in with a token, save the job on this tab, watch this page, settings and the activity log. */
+/* betaU dashboard (a full tab): sign in with a token, save the job on your Upwork tab, watch a page, settings and the activity log. */
 'use strict';
 
 const $ = (id) => document.getElementById(id);
@@ -30,9 +30,10 @@ function el(tag, attrs = {}, ...children) {
 
 const time = (at) => new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 
-async function activeTab() {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  return tab;
+/** The Upwork tab used last (the dashboard is a tab of its own, so not the active one): what "Your Upwork tab" shows. */
+async function upworkTab() {
+  const tabs = await chrome.tabs.query({ url: 'https://www.upwork.com/*' }).catch(() => []);
+  return tabs.sort((a, b) => (b.lastAccessed ?? 0) - (a.lastAccessed ?? 0))[0];
 }
 
 async function tabView(tab) {
@@ -97,11 +98,19 @@ async function render() {
   $('max-tabs').value = String(status.settings.maxTabs);
   $('reload').value = String(status.settings.reloadMinutes);
 
-  const tab = await activeTab();
+  const tab = await upworkTab();
   const v = await tabView(tab);
   const watchingHere = status.watch && status.watch.tabId === tab?.id;
   const here = $('here');
   here.replaceChildren();
+  if (tab?.id) {
+    const go = el('button', { class: 'link small' }, 'Go to the tab');
+    go.addEventListener('click', async () => {
+      await chrome.tabs.update(tab.id, { active: true });
+      await chrome.windows.update(tab.windowId, { focused: true }).catch(() => undefined);
+    });
+    here.append(el('div', { class: 'row' }, el('b', { class: 'grow tab-title', title: tab.title || '' }, `Your Upwork tab: ${tab.title || tab.url}`), go));
+  }
 
   if (v.kind === 'job') {
     const save = el('button', { class: 'full', id: 'save' }, 'Save this job to romva');
@@ -113,9 +122,9 @@ async function render() {
       save.disabled = false;
       await render();
     });
-    here.append(el('p', {}, v.panel ? 'A job is open in the panel.' : 'This is an Upwork job.'), save);
+    here.append(el('p', {}, v.panel ? 'A job is open in its details panel.' : 'An Upwork job.'), save);
   } else if (v.kind === 'list' && !watchingHere) {
-    const watch = el('button', { class: 'full' }, 'Watch this page');
+    const watch = el('button', { class: 'full' }, 'Watch that page');
     watch.addEventListener('click', async () => {
       const result = await send({ type: 'betaU:watch-start', tabId: tab.id });
       if (result?.ok === false) alert(result.error);
@@ -123,11 +132,11 @@ async function render() {
     });
     here.append(
       el('p', {}, 'A list of Upwork jobs.'),
-      el('p', { class: 'muted small' }, `Watching opens each new job here (${status.settings.maxTabs} at a time), saves it to romva if it matches your filters and closes it, then reloads this page every ${status.settings.reloadMinutes} minutes for more.`),
+      el('p', { class: 'muted small' }, `Watching opens each new job from it (${status.settings.maxTabs} at a time), saves it to romva if it matches your filters and closes it, then reloads the page every ${status.settings.reloadMinutes} minutes for more.`),
       watch,
     );
   } else if (v.kind === 'reload') {
-    here.append(el('p', {}, 'Reload this Upwork tab so betaU can read it.'));
+    here.append(el('p', {}, 'Reload that Upwork tab so betaU can read it.'));
   } else if (!watchingHere) {
     here.append(el('p', { class: 'muted' }, 'Open a job on Upwork to save it, or a search or Find Work page to watch it.'));
   }
@@ -142,8 +151,11 @@ async function render() {
       await send({ type: 'betaU:watch-stop' });
       await render();
     });
-    const goTo = el('button', { class: 'link' }, watchingHere ? 'Watching this page' : 'Watching another tab');
-    goTo.addEventListener('click', () => chrome.tabs.update(w.tabId, { active: true }));
+    const goTo = el('button', { class: 'link' }, watchingHere ? 'Watching your Upwork tab' : 'Watching another Upwork tab');
+    goTo.addEventListener('click', async () => {
+      const t = await chrome.tabs.update(w.tabId, { active: true }).catch(() => null);
+      if (t) await chrome.windows.update(t.windowId, { focused: true }).catch(() => undefined);
+    });
     watching.append(
       goTo,
       el('div', { class: 'stats' },
@@ -212,11 +224,11 @@ setInterval(() => {
   if (!$('main').hidden) void render();
 }, 3000);
 
-// The side panel stays open: show the tab the user moves to, or the page a tab goes to, right away.
+// The dashboard stays open: show the Upwork tab the user moves to, or the page it goes to, right away.
 const followTab = () => {
   if (!$('main').hidden) void render();
 };
 chrome.tabs.onActivated.addListener(followTab);
 chrome.tabs.onUpdated.addListener((_id, change, tab) => {
-  if (tab.active && (change.url || change.status === 'complete')) followTab();
+  if ((change.url || change.status === 'complete') && (tab.active || /^https:\/\/www\.upwork\.com\//.test(tab.url || ''))) followTab();
 });
