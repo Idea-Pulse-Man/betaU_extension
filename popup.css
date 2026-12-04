@@ -80,18 +80,96 @@ details summary { cursor: pointer; color: var(--muted); }
 .stats div { font-size: 12px; white-space: nowrap; background: var(--bg); border-radius: 6px; padding: 4px; }
 .stats b { display: block; font-size: 15px; }
 
-/* The dashboard: a full tab (1.5.3; it was the side panel). The filters page shares the rest of this file. */
-body.dashboard { max-width: 1200px; margin: 0 auto; padding: 20px 24px 32px; font-size: 14px; }
+/* The dashboard: a full tab (1.5.3; it was the side panel), full width with a small margin (1.6.0). */
+body.dashboard { max-width: none; margin: 0; padding: 16px 1.5vw 32px; font-size: 14px; }
 body.dashboard header { margin-bottom: 16px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
 body.dashboard header strong { font-size: 18px; }
 body.dashboard #signin { max-width: 420px; margin: 40px auto; }
-.dashboard .columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 20px; align-items: start; }
+.dashboard .columns { display: grid; grid-template-columns: minmax(300px, 360px) minmax(0, 1fr) minmax(0, 1.1fr); gap: 20px; align-items: start; }
 .dashboard .column > .card:first-child, .dashboard .column > .row:first-child { margin-top: 0; }
 .dashboard .activity { margin: 0; position: sticky; top: 16px; }
 .dashboard .activity h3 { margin-top: 0; font-size: 14px; }
 .dashboard #log { max-height: calc(100vh - 140px); }
 .dashboard .tab-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-@media (max-width: 800px) {
-  .dashboard .columns { grid-template-columns: 1fr; }
-  .dashboard .activity { position: static; }
+@media (max-width: 1100px) {
+  .dashboard .columns { grid-template-columns: minmax(280px, 340px) minmax(0, 1fr); }
+  .dashboard .activity { grid-column: 2; position: static; }
 }
+@media (max-width: 760px) {
+  .dashboard .columns { grid-template-columns: 1fr; }
+  .dashboard .activity { grid-column: auto; }
+  .filter-panel { position: static; max-height: none; }
+}
+
+/* The filter sidebar (filter-panel.js), like Vollna's filters. */
+.filter-panel {
+  position: sticky; top: 16px; max-height: calc(100vh - 32px); overflow-y: auto;
+  background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 0 0 12px;
+}
+.fp-head { padding: 12px 14px 0; }
+.fp-head b { font-size: 15px; }
+.fp-intro { margin: 4px 14px 10px; }
+.fp-sec { border-top: 1px solid var(--border); }
+.fp-sec > summary {
+  display: flex; align-items: center; gap: 10px; padding: 11px 14px; list-style: none;
+  color: var(--fg); font-weight: 600; cursor: pointer; user-select: none;
+}
+.fp-sec > summary::-webkit-details-marker { display: none; }
+.fp-sec > summary:hover { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.fp-icon { width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px;
+  background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); font-size: 13px; }
+.fp-count { min-width: 20px; padding: 0 6px; border-radius: 999px; background: var(--accent); color: #fff; font-size: 12px; text-align: center; line-height: 20px; }
+.fp-count[hidden] { display: none; }
+.fp-chev { color: var(--muted); transition: transform 0.15s; }
+.fp-sec[open] .fp-chev { transform: rotate(180deg); }
+.fp-body { padding: 2px 14px 10px; }
+.fp-item[hidden] { display: none; }
+.fp-item { margin: 10px 0; }
+.fp-field { display: block; margin: 0; color: var(--fg); }
+.fp-label { display: block; margin-bottom: 5px; color: var(--muted); font-size: 12.5px; font-weight: 500; }
+.fp-label.row { display: flex; }
+.fp-field input[type='text'], .fp-field input[type='number'], .fp-field input[type='date'], .fp-field select, .fp-field textarea {
+  display: block; width: 100%; margin: 0;
+}
+.fp-field textarea { padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--fg); font: inherit; resize: vertical; }
+.fp-field input.bad { border-color: var(--error); }
+.fp-help { margin: 4px 0 0; color: var(--muted); font-size: 11.5px; }
+.fp-help.error { color: var(--error); }
+.fp-range { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 6px; }
+.fp-sec-foot { display: flex; justify-content: flex-end; }
+.fp-foot { padding: 10px 14px 0; border-top: 1px solid var(--border); }
+
+/* A switch */
+.fp-switch { display: flex; align-items: center; gap: 10px; margin: 0; color: var(--fg); cursor: pointer; position: relative; }
+.fp-switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.fp-track { flex: none; width: 34px; height: 19px; border-radius: 999px; background: var(--border); position: relative; transition: background 0.15s; }
+.fp-track::after { content: ''; position: absolute; top: 2px; left: 2px; width: 15px; height: 15px; border-radius: 50%; background: #fff; transition: left 0.15s; }
+.fp-switch input:checked + .fp-track { background: var(--accent); }
+.fp-switch input:checked + .fp-track::after { left: 17px; }
+.fp-switch input:focus-visible + .fp-track { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Pills (any of) and segments (one of) */
+.fp-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+.fp-pill, .fp-mini {
+  padding: 4px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg); color: var(--fg); font-weight: 500; font-size: 12.5px;
+}
+.fp-pill:hover, .fp-mini:hover { background: var(--bg); border-color: var(--accent); }
+.fp-pill.on, .fp-mini.on { background: color-mix(in srgb, var(--accent) 22%, var(--bg)); border-color: var(--accent); color: var(--fg); }
+.fp-mini { padding: 1px 8px; font-size: 11px; margin-left: 4px; }
+.fp-seg { display: flex; flex-wrap: wrap; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--bg); }
+.fp-seg button { flex: 1 1 auto; padding: 5px 8px; border-radius: 0; background: transparent; color: var(--fg); font-weight: 500; font-size: 12.5px; border-right: 1px solid var(--border); }
+.fp-seg button:last-child { border-right: 0; }
+.fp-seg button:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.fp-seg button.on { background: var(--accent); color: #fff; }
+
+/* Chips */
+.fp-chips { display: flex; flex-wrap: wrap; gap: 5px; padding: 5px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); cursor: text; }
+.fp-chips input { flex: 1 1 90px; min-width: 90px; border: 0 !important; padding: 3px 4px !important; outline: none; background: transparent; }
+.fp-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 9px; border-radius: 999px; font-size: 12.5px;
+  background: color-mix(in srgb, var(--accent) 20%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent); }
+.fp-chip.bad { background: color-mix(in srgb, var(--error) 18%, transparent); border-color: color-mix(in srgb, var(--error) 55%, transparent); }
+.fp-chip button { padding: 0 5px; background: none; color: var(--muted); font-size: 14px; line-height: 1; }
+.fp-chip button:hover { background: none; color: var(--fg); }
+.fp-info { margin-top: 6px; font-size: 12px; }
+.fp-info summary { color: var(--accent); font-size: 12px; }
+.fp-info p { margin: 4px 0 0; color: var(--muted); }

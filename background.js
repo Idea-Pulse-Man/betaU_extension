@@ -8,9 +8,11 @@
  * - Watch a page: a search or Find Work page is picked from the popup. Its job
  *   links not seen before are opened a few tabs at a time, each is saved and
  *   closed, and the page is reloaded every few minutes for new ones.
- * - Filters (lib/filter.js, the Filters page): a watch saves only the jobs that
- *   match. A list card that says enough rules its job out unopened; any other
- *   is opened and checked in full. Saving a job by hand ignores them.
+ * - Filters (lib/filter.js, the dashboard's sidebar): a watch saves only the jobs
+ *   that match. A list card that says enough rules its job out unopened; any
+ *   other is opened and checked in full, before any AI and before romva hears of
+ *   it ("Skipped: …" in the log). Saving a job by hand always saves it; the toast
+ *   says when it does not match.
  *
  * Seen jobs (saved, or deleted on romva) are kept in this Chrome, so a job is
  * not opened twice. State that must outlive the worker is in chrome.storage.
@@ -243,11 +245,13 @@ async function readJob(tabId) {
     fromPage = await chrome.tabs.sendMessage(tabId, { type: 'betaU:read' });
   }
   let state = null;
+  let stateExtras = {};
   // The details panel of a Find Work page holds a different job than the page's state.
   if (!fromPage?.panel) {
     try {
       const [result] = await chrome.scripting.executeScript({ target: { tabId }, world: 'MAIN', func: grabState });
       state = result?.result ? P.fromState(result.result) : null;
+      stateExtras = result?.result ? P.extrasFromState(result.result) : {};
     } catch {
       state = null;
     }
@@ -261,7 +265,16 @@ async function readJob(tabId) {
   // The client's box and reviews as shown: for the quick find's question, not kept by romva.
   const context = fromPage?.context;
   if (context && (context.about || context.reviews)) job.context = { about: context.about || null, reviews: context.reviews || null };
+  // For the filters only (1.6.0), never sent to romva: Upwork's own data where it has it, else what the page shows.
+  const shown = Object.fromEntries(Object.entries(fromPage?.extras || {}).filter(([, v]) => v !== undefined));
+  job.extras = stateForThis ? { ...shown, ...stateExtras } : shown;
   return job;
+}
+
+/** The job as romva takes it: without what only betaU's filters use. */
+function forRomva(job) {
+  const { extras, ...rest } = job;
+  return rest;
 }
 
 /**
@@ -295,8 +308,11 @@ async function saveTab(tabId, source) {
   let job = await readJob(tabId);
   const problem = P.problem(job);
   if (problem) throw new Error(problem);
-  const unmatched = source === 'watch' ? F.check(job, await currentFilter()) : null;
-  if (unmatched) return { job, unmatched };
+  // A watch skips a job that does not match before anything costly: no AI, nothing to romva.
+  // Saved by hand, it is saved all the same (the user's choice, 1.6.0); the toast says why it does not match.
+  const unmatched = F.check(job, await currentFilter());
+  if (unmatched && source === 'watch') return { job, unmatched };
+  const mismatch = unmatched || null;
   job = await withAllReviews(tabId, job);
   const ask = await quickFindAsk(job);
   if (ask) {
@@ -305,17 +321,17 @@ async function saveTab(tabId, source) {
       // Seen now: the watch does not open it again while it waits.
       await markSeen([job.upworkId]);
       await log('ai', `Read: ${job.title}. Asking ${aiName(ask.site)} about the client, then saving.`, { url: job.url });
-      return { job, waiting: true, site: ask.site };
+      return { job, waiting: true, site: ask.site, mismatch };
     }
-    return sendJob(job, source, { site: ask.site, failed: waiting.why });
+    return { ...(await sendJob(job, source, { site: ask.site, failed: waiting.why })), mismatch };
   }
-  return sendJob(job, source);
+  return { ...(await sendJob(job, source)), mismatch };
 }
 
 /** What romva wants the quick-find AI asked about this job before it is saved, or null (save at once). */
 async function quickFindAsk(job) {
   try {
-    const result = await api('/api/upwork/quick-find/question', { method: 'POST', body: { job } });
+    const result = await api('/api/upwork/quick-find/question', { method: 'POST', body: { job: forRomva(job) } });
     const ask = result && result.ask;
     return ask && ask.site && ask.question ? ask : null;
   } catch {
@@ -327,7 +343,7 @@ async function quickFindAsk(job) {
 /** The job to romva, once: with the quick find's answer, or why there is none (`quickFind`), when betaU asked. */
 async function sendJob(job, source, quickFind = null) {
   const { found, total, missing } = P.coverage(job);
-  const result = await api('/api/upwork/jobs', { method: 'POST', body: { jobs: [{ ...job, source, ...(quickFind ? { quickFind } : {}) }] } });
+  const result = await api('/api/upwork/jobs', { method: 'POST', body: { jobs: [{ ...forRomva(job), source, ...(quickFind ? { quickFind } : {}) }] } });
   await markSeen([job.upworkId]);
   const created = result?.created > 0;
   if (created) await countSaved();
@@ -350,13 +366,14 @@ async function toast(tabId, text, error = false) {
 async function saveFromUser(tabId) {
   try {
     const saved = await saveTab(tabId, 'page');
+    const note = saved.mismatch ? ` · Doesn't match your filters: ${saved.mismatch}` : '';
     if (saved.waiting) {
-      await toast(tabId, `Asking ${aiName(saved.site)} about the client first: saved to romva when it answers. ${saved.job.title}`);
-      return { ok: true, waiting: true, title: saved.job.title };
+      await toast(tabId, `Asking ${aiName(saved.site)} about the client first: saved to romva when it answers. ${saved.job.title}${note}`);
+      return { ok: true, waiting: true, title: saved.job.title, mismatch: saved.mismatch };
     }
     const { job, created, found, total } = saved;
-    await toast(tabId, `${created ? 'Saved to romva' : 'Updated on romva'}: ${job.title} (${found} of ${total} details)`);
-    return { ok: true, created, title: job.title, found, total };
+    await toast(tabId, `${created ? 'Saved to romva' : 'Updated on romva'}: ${job.title} (${found} of ${total} details)${note}`);
+    return { ok: true, created, title: job.title, found, total, mismatch: saved.mismatch };
   } catch (error) {
     await log('error', `Could not save: ${error.message}`);
     await toast(tabId, `Could not save: ${error.message}`, true);
@@ -406,11 +423,17 @@ async function watchSearch() {
   await startWatch(tab.id);
 }
 
+/** The dashboard saves as you type: only a real change is kept, logged and gives skipped jobs another look. */
 async function saveFilter(filter) {
+  const next = F.normalize(filter);
+  const before = await currentFilter();
+  if (JSON.stringify(next) === JSON.stringify(before)) return false;
   // Jobs the old filters left out get another look.
-  await local.set({ filter: F.normalize(filter), unmatched: {} });
-  const filters = F.summary(filter);
-  await log('info', filters.length ? `Filters: ${filters.join(', ')}.` : 'Filters cleared: a watch saves every new job.');
+  await local.set({ filter: next, unmatched: {} });
+  const was = F.summary(before).join(', ');
+  const filters = F.summary(next);
+  if (filters.join(', ') !== was) await log('info', filters.length ? `Filters: ${filters.join(', ')}.` : 'Filters cleared: a watch saves every new job.');
+  return true;
 }
 
 /** romva hears from the watch: every minute while it watches, and once when it stops. Unreachable: the next minute tries again. */
@@ -484,7 +507,7 @@ async function addToQueue(cards) {
     queue: [...queue, ...matching.map((c) => ({ id: c.id, url: P.jobUrl(c.id), title: c.title || '' }))],
   });
   if (out.length) await markSeen(out.map((c) => c.id), 'unmatched');
-  await log('info', `${fresh.length} new job${fresh.length === 1 ? '' : 's'} on the watched page${out.length ? `, ${out.length} did not match your filters` : ''}.`);
+  await log('info', `${fresh.length} new job${fresh.length === 1 ? '' : 's'} on the watched page${out.length ? `, ${out.length} skipped by your filters (not opened)` : ''}.`);
   void pump();
 }
 
@@ -534,7 +557,8 @@ async function onJobTabReady(tabId) {
     const { job, unmatched } = await saveTab(tabId, 'watch');
     if (unmatched) {
       await markSeen([job.upworkId], 'unmatched');
-      await log('info', `No match (${unmatched}): ${job.title}`, { url: job.url });
+      // Stays in this Chrome: nothing about a skipped job goes to romva or an AI.
+      await log('info', `Skipped: ${unmatched} · ${job.title}`, { url: job.url });
     }
     await finishJobTab(tabId, null, Boolean(unmatched));
   } catch (error) {
@@ -597,10 +621,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     case 'betaU:filter-save':
       return reply(
         (async () => {
-          await saveFilter(message.filter);
+          const changed = await saveFilter(message.filter);
           if (message.watch) await watchSearch();
-          else void collect();
-          return { ok: true };
+          else if (changed) void collect();
+          return { ok: true, changed };
         })(),
       );
     case 'betaU:watch-stop':

@@ -358,3 +358,39 @@ Nov 2022 - Jan 2025`);
   assert.equal(P.aboutClient('no box'), null);
   assert.equal(P.clientHistory('no reviews'), null);
 });
+
+// ------------------------------------------------------------------ 1.6.0: read for the filters only
+
+test('extras: qualifications, screening questions, attachments, featured', () => {
+  const page = `Senior React Developer
+Featured
+Build a dashboard.
+Attachments
+brief-v2.pdf (1.2 MB)
+mockups.zip (8 MB)
+Preferred qualifications
+Talent type: Independent
+Job Success Score: At least 90%
+English level: Fluent
+Location: United States
+Languages: Spanish, Portuguese
+You will be asked to answer the following questions when submitting a proposal:
+1. Describe your recent experience with similar projects
+2. Do you have React Native experience?
+Activity on this job`;
+  assert.deepEqual(P.extras(page), {
+    qualificationsRead: true, questions: 2, attachments: 2, featured: true,
+    talent: 'independent', jss: 90, english: 'fluent', languages: ['Spanish', 'Portuguese'], prefLocation: 'United States',
+  });
+  const plain = P.extras('Build a site.\nHourly\nActivity on this job');
+  assert.deepEqual(plain, { qualificationsRead: true, questions: 0, attachments: 0, featured: false });
+  assert.equal(P.extras('Preferred qualifications\nTalent type: Independent or agency\n').talent, undefined);
+  assert.equal(P.extras('Preferred qualifications\nEnglish level: Native or bilingual\n').english, 'native');
+  assert.deepEqual(
+    P.extrasFromState({ job: { qualifications: { type: 'AGENCY', englishProficiency: 'CONVERSATIONAL', minJobSuccessScore: 80 }, questions: [{}, {}, {}], attachments: [], isPremium: true } }),
+    { talent: 'agency', english: 'conversational', jss: 80, questions: 3, attachments: 0, featured: true },
+  );
+  assert.equal(P.fromCard('Featured\nPosted 2 hours ago\nFix my site').featured, true);
+  // Never sent to romva: not one of the fields it keeps.
+  assert.ok(!P.FIELDS.includes('extras'));
+});

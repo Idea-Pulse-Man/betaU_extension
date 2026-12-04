@@ -116,7 +116,8 @@
       about: P.aboutClient(own) || P.aboutClient(body),
       reviews: P.clientHistory(own) || P.clientHistory(body),
     };
-    return { upworkId: v.id, panel: v.panel, dom: readDom(root, v.panel), text: visible, context };
+    // For betaU's filters only (never sent): qualifications, screening questions, attachments, featured.
+    return { upworkId: v.id, panel: v.panel, dom: readDom(root, v.panel), text: visible, context, extras: P.extras(own) };
   }
 
   /** Opens every review of the client ("View more"), so the next read has them all. */

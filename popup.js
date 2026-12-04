@@ -87,6 +87,7 @@ async function render() {
 
   $('signin').hidden = true;
   $('main').hidden = false;
+  void mountPanel();
   $('today').textContent = `${status.today} saved today`;
   $('who').textContent = status.user.email;
   const { label, expiresAt } = status.token;
@@ -94,7 +95,6 @@ async function render() {
   $('level').textContent = `Token${label ? ` “${label}”` : ''} works until ${new Date(expiresAt).toLocaleDateString()}`;
   $('level').classList.toggle('error', daysLeft <= 7);
   $('open-romva').href = `${status.settings.server}/upwork/jobs`;
-  $('filters').textContent = status.filters.length ? status.filters.join(' · ') : 'None: a watch saves every new job.';
   $('max-tabs').value = String(status.settings.maxTabs);
   $('reload').value = String(status.settings.reloadMinutes);
 
@@ -194,7 +194,16 @@ async function render() {
   if (!status.log.length) list.append(el('li', { class: 'muted' }, 'Nothing yet.'));
 }
 
-$('edit-filters').addEventListener('click', () => chrome.tabs.create({ url: chrome.runtime.getURL('filters.html') }));
+/** The summary over the watch button, as the sidebar changes. */
+const showFilters = (words) => {
+  $('filters').textContent = words.length ? words.join(' · ') : 'None: a watch saves every new job.';
+};
+let panelMounted = false;
+async function mountPanel() {
+  if (panelMounted) return;
+  panelMounted = true;
+  await globalThis.BetaUFilterPanel.mount($('filter-panel'), { changed: showFilters });
+}
 $('watch-search').addEventListener('click', async () => {
   const result = await send({ type: 'betaU:watch-search' });
   if (result?.ok === false) alert(result.error);

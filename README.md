@@ -29,23 +29,44 @@ The romva address is `https://romva.space`. To use a local server, open **Server
 |---|---|
 | Save one job | Open a job on Upwork (its own page, or the details panel of a search / Find Work page), then click the green romva button (bottom left; drag it anywhere, the place is remembered), or press **Alt+Shift+S**, or **Save this job** on the dashboard |
 | Watch a page | Open an Upwork search or Find Work page → dashboard (click the betaU icon: a full tab) → **Watch that page** (it follows your last-used Upwork tab). betaU opens each job it has not seen, a few tabs at a time, saves it, closes it, and reloads the page every few minutes for new ones. **Stop watching** on the dashboard, or close that tab |
-| Filters | Popup → **Filters** → **Edit**. A watch saves only the jobs that match. **Search Upwork with these and watch** opens an Upwork search made from them and watches it |
+| Filters | Dashboard → the **Filters** sidebar on the left (saved as you change it). A watch saves only the jobs that match. **Search Upwork with these and watch** opens an Upwork search made from them and watches it |
 | Settings | Popup → **Watch settings**: tabs at once (1–5, default 1), reload every 5–60 minutes (default 10) |
 
 A job saved again is updated on romva. Its status and notes there are kept.
 
 ### Filters
 
-Keywords (any of / none of), job terms (hourly or fixed, pay, period, hours, experience), client details (payment
-verified, review score, reviews, spend, hires, hire rate, country), freelancer location, and competition and time
-(proposals, posted time, Connects). A job must match every option chosen.
+The dashboard's sidebar (1.6.0, like Vollna's filters), in collapsible sections with a count of what is chosen in each:
+
+- **Keywords**: words or phrases (tags, or one per line), searched in title / description / skills; exclude keywords
+  (a switch) and where; **Advanced search mode**: `AND`, `OR`, `NOT`, `"exact phrase"`, `( )`, `word*` (a bad query
+  is shown in red and not used).
+- **Job terms**: hourly / fixed, hourly rate min–max, fixed budget min–max, hide projects without budget, placeholder
+  budgets ($5 or less), filter by the lower value of an hourly range, required Connects min–max.
+- **Client details**: client rank (Risky / Medium / Good / Excellent: betaU's own score, 0–100, from payment verified,
+  spend, hires, hire rate, rating and reviews; ⓘ in the sidebar shows how), payment verified, spend, hires, rating,
+  reviews, hire rate, average hourly rate paid, new clients, preferred / avoided client countries.
+- **Freelancer location**: U.S.-only and U.K.-only jobs (include / exclude / only), preferred / avoided location
+  qualifications, jobs without a preferred location, your account's country.
+- **Freelancer qualifications** (job page only): talent type, English level, Job Success Score, languages.
+- **Advanced job preferences**: featured, experience level, project length, hours per week, screening questions,
+  attachments.
+- **Categories**: Upwork categories to include / exclude.
+- **Advanced filters**: description length, client registration date (more / less than N months, or dates).
+- **Competition and time**: proposals so far, posted in the last N hours.
+
+A job must match every option chosen.
 
 - A job is checked on the list first. When its card already rules it out, it is not opened. Otherwise it is opened and
   checked in full before it is saved.
 - A detail the job does not state does not rule it out. Two switches differ: jobs that show no pay (kept unless
   switched off), and new clients with no reviews, hires or spend (left out by any client minimum unless switched on).
-- Jobs that did not match are not opened again until the filters are saved again; then they get another look.
-- Saving a job by hand ignores the filters.
+- A job that does not match is skipped **before any AI and before romva hears of it**: no quick find, nothing sent.
+  The log says `Skipped: <why> · <title>`; it stays in this Chrome.
+- Jobs that did not match are not opened again until the filters change; then they get another look.
+- Saving a job by hand always saves it and sends it to romva; the toast says when it does not match your filters.
+- Talent type, English level, JSS, languages, screening questions, attachments and "featured" are read from the job
+  page for the filters only; they are not sent to romva.
 - The Upwork search carries only the options Upwork has itself (`searchUrl` in `lib/filter.js`); the rest are checked
   by betaU.
 
@@ -162,7 +183,7 @@ node --test test/*.test.mjs
 | `ai.js` | An AI asked in a new window, for a search started on romva |
 | `romva-bridge.js` | On romva.space: says betaU is here and whose it is, passes a search's id on |
 | `lib/ai-ask.js`, `tools/sync-ai-ask.mjs` | Typing into an AI and reading its answer: altv's copy, made by the script |
-| `filters.html`, `filters.js`, `filters.css` | The Filters page |
+| `filter-panel.js` | The dashboard's filter sidebar |
 | `popup.html`, `popup.js`, `popup.css` | The dashboard, a full tab (the betaU icon opens it, or brings the open one to the front) |
 | `icons/` | Icons (`python icons/make_icons.py` draws them) |
 

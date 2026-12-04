@@ -29,9 +29,10 @@
       <p class="error" id="signin-error" hidden></p>
     </section>
 
-    <!-- Signed in: the dashboard, a full tab (1.5.3) -->
+    <!-- Signed in: the dashboard, a full tab (1.5.3); the filters in its sidebar (1.6.0) -->
     <section id="main" hidden>
       <div class="columns">
+      <aside class="filter-panel" id="filter-panel" aria-label="Filters"></aside>
       <div class="column">
       <div class="row">
         <div class="grow">
@@ -46,10 +47,7 @@
       <div class="card" id="watching" hidden></div>
 
       <div class="card">
-        <div class="row">
-          <b class="grow">Filters</b>
-          <button class="link" id="edit-filters">Edit</button>
-        </div>
+        <b>Your filters</b>
         <p class="muted small" id="filters"></p>
         <button class="secondary full" id="watch-search">Search Upwork with these and watch</button>
       </div>
@@ -86,6 +84,8 @@
       </div>
     </section>
 
+    <script src="lib/filter.js"></script>
+    <script src="filter-panel.js"></script>
     <script src="popup.js"></script>
   </body>
 </html>
