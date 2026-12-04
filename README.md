@@ -121,6 +121,10 @@ is deep (thinking on, high effort) and goes first: a quick find running then is 
 a "verify you are human" check), quick finds wait 30 minutes; romva sends the Telegram alert once. A quick find not taken
 in 2 hours is given up.
 
+Since 1.5.2 the model and effort in the window are the ones set on romva's Upwork → My profile → **AI models**, apart for
+the quick find and for Find people / Find contact info (romva sends them as `choice` with each search). The light / deep
+choices above are only used with an older romva that sends none.
+
 Every call says betaU's version (`X-BetaU-Version`): romva's study log notes the jobs where an AI found the client's
 name, company or website in the job's own text and these rules missed it, so the next betaU can find them without AI.
 

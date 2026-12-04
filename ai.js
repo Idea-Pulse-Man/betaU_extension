@@ -90,7 +90,8 @@ async function askInTab(tabId, task) {
 }
 
 /**
- * The model, by the search's level. light (the quick find): fast, no deep
+ * The model, by the search's level, when romva sends no choice (an older romva;
+ * 1.5.2+ uses the user's My profile choice). light (the quick find): fast, no deep
  * thinking. deep (a search started on romva): thinking on, high effort. Gemini
  * and Grok ask with their own default. ChatGPT's temporary chat has no mode
  * switch, so only its model and effort are chosen.
@@ -109,12 +110,16 @@ function modelChoice(site, level) {
   }
 }
 
+/** The user's choice on romva's My profile (1.5.2, romva sends it), else the level's own. */
+const choiceOf = (state) =>
+  state.choice && typeof state.choice === 'object' && !Array.isArray(state.choice) ? state.choice : modelChoice(state.site, state.level);
+
 const askTask = (state, question) => ({
   id: state.taskId,
   site: state.site,
   message: question,
   // Web search: ChatGPT's search hint (in the address), DeepSeek's Search switch.
-  options: { webSearch: true, temporary: true, choice: modelChoice(state.site, state.level) },
+  options: { webSearch: true, temporary: true, choice: choiceOf(state) },
 });
 
 /**
@@ -151,7 +156,7 @@ async function openAiTask(taskId, { auto = false } = {}) {
   const tabId = made.tabs?.[0]?.id;
   if (!tabId) throw new Error('betaU could not open a window.');
   const level = task.level === 'light' ? 'light' : 'deep';
-  const state = { taskId: task.id, site: task.site, kind: task.kind, level, auto: Boolean(task.auto), windowId: made.id, tabId, startedAt: Date.now() };
+  const state = { taskId: task.id, site: task.site, kind: task.kind, level, choice: task.choice ?? null, auto: Boolean(task.auto), windowId: made.id, tabId, startedAt: Date.now() };
   await setAiState(state);
   await chrome.alarms.create(AI_ALARM, { periodInMinutes: 1 });
   const what = task.kind === 'linkedin' ? (state.auto ? 'Quick find (people)' : 'Find people') : 'Find contact info';
@@ -270,7 +275,7 @@ async function startPreSave(item) {
   const tabId = made.tabs?.[0]?.id;
   if (!tabId) throw new Error('betaU could not open a window.');
   const level = item.ask.level === 'deep' ? 'deep' : 'light';
-  const state = { taskId: `job:${item.job.upworkId}`, local: true, item, site, kind: 'linkedin', level, auto: true, attempt: 1, windowId: made.id, tabId, startedAt: Date.now() };
+  const state = { taskId: `job:${item.job.upworkId}`, local: true, item, site, kind: 'linkedin', level, choice: item.ask.choice ?? null, auto: true, attempt: 1, windowId: made.id, tabId, startedAt: Date.now() };
   await setAiState(state);
   await chrome.alarms.create(AI_ALARM, { periodInMinutes: 1 });
   await log('ai', `Asking ${aiName(site)} before saving${level === 'light' ? ' (light model)' : ''}: ${item.job.title}`, { url: item.job.url });
