@@ -5,7 +5,8 @@
  *   or the popup) asks for its tab to be saved. The job is read two ways (the
  *   page's own data, read in the page's world, and its visible text, read by
  *   the content script), merged, and sent to POST /api/upwork/jobs.
- * - Watch a page: a search or Find Work page is picked from the popup. Its job
+ * - Watch a page: a search or Find Work page is picked from the popup (or Alt+W
+ *   on that page). Its job
  *   links not seen before are opened a few tabs at a time, each is saved and
  *   closed, and the page is reloaded every few minutes for new ones.
  * - Filters (lib/filter.js, the dashboard's sidebar): a watch saves only the jobs
@@ -890,10 +891,32 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   return true;
 });
 
+/**
+ * Alt+W (1.6.5): watch the search or Find Work page on this tab, as the
+ * dashboard's "Watch that page" does; the page's toast says what happened.
+ */
+async function watchFromUser(tabId) {
+  const v = await chrome.tabs.sendMessage(tabId, { type: 'betaU:view' }).catch(() => null);
+  if (!v) return log('error', 'Alt+W: this Upwork tab has no betaU yet. Reload the page, then press Alt+W again.');
+  if (v.kind === 'job' && v.panel) return toast(tabId, 'Alt+W: close the job’s details panel first, then press Alt+W on the search page.', true);
+  if (v.kind !== 'list') return toast(tabId, 'Alt+W watches a search or Find Work page. Open one, then press Alt+W.', true);
+  const { watch } = await watchState();
+  if (watch?.tabId === tabId) return toast(tabId, 'Already watching this page. Stop it on the dashboard.');
+  try {
+    await startWatch(tabId);
+    const { reloadMinutes } = await settings();
+    await toast(tabId, `Watching this page: new jobs are saved to romva (refresh every ${reloadMinutes} min).${watch ? ' The other watch was stopped.' : ''}`);
+  } catch (error) {
+    await log('error', `Could not watch: ${error.message}`);
+    await toast(tabId, `Could not watch: ${error.message}`, true);
+  }
+}
+
 chrome.commands.onCommand.addListener(async (command, tab) => {
-  if (command !== 'save-job') return;
+  if (command !== 'save-job' && command !== 'watch-page') return;
   const target = tab?.id ? tab : (await chrome.tabs.query({ active: true, currentWindow: true }))[0];
-  if (target?.id && /upwork\.com/.test(target.url || '')) void saveFromUser(target.id);
+  if (!target?.id || !/^https:\/\/www\.upwork\.com\//.test(target.url || '')) return;
+  void (command === 'save-job' ? saveFromUser(target.id) : watchFromUser(target.id));
 });
 
 /**
