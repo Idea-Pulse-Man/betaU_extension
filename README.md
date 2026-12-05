@@ -28,10 +28,10 @@ The romva address is `https://romva.space`. To use a local server, open **Server
 | What | How |
 |---|---|
 | Save one job | Open a job on Upwork (its own page, or the details panel of a search / Find Work page), then click the green romva button (bottom left; drag it anywhere, the place is remembered), or press **Alt+Shift+S**, or **Save this job** on the dashboard |
-| Watch a page | Open an Upwork search or Find Work page → dashboard (click the betaU icon: a full tab) → **Watch that page** (it follows your last-used Upwork tab), or press **Alt+W** on that page (1.6.5; a toast says it started; change the key in chrome://extensions/shortcuts). betaU opens each job it has not seen, a few tabs at a time, saves it, closes it, and reloads the page every few minutes for new ones. **Stop watching** on the dashboard, or close that tab |
+| Watch a page | Open an Upwork search or Find Work page → dashboard (click the betaU icon: a full tab) → **Watch that page** (it follows your last-used Upwork tab), or press **Alt+W** on that page (1.6.5; a toast says it started; change the key in chrome://extensions/shortcuts). betaU reads each job it has not seen, saves it, and refreshes the page every few minutes for new ones. By default (1.7.0, **Preview**) it clicks the job's card on the watched page, reads the full job from the preview Upwork opens and closes it: no job tab. **New tab** (Watch rules) opens each job in a few tabs at a time as before. **Stop watching** on the dashboard, or close that tab |
 | Waiting jobs | Dashboard → **Waiting jobs** (1.6.8, shown when any wait): each job's title (a link to it on Upwork), what it waits for (*to open*: the watch has not opened it yet; *waiting for / asking Gemini*: read, its quick find in betaU's window; *romva asking …*: the quick find with your API key), and **Remove**: not opened or saved, and kept as seen so the watch does not queue it again (the one asked now has its AI window closed) |
 | Filters | Dashboard → the **Filters** sidebar on the left (saved as you change it). A watch saves only the jobs that match. **Search Upwork with these and watch** opens an Upwork search made from them and watches it |
-| Watch rules | Dashboard → **Watch rules**: refresh the watched page every 2 / 5 / 10 / 15 / 30 / 60 minutes or any other (2–240, default 10); job tabs open at once 1–5 (default 1); open the next job tab every 4 s (at once) / 10 s / 30 s / 1 / 2 / 5 min or any other (4–600 s), e.g. 5 tabs, one a minute = 5 jobs over 5 minutes; refresh method **Whole page** (reload) or **Search box ( / )** (1.6.3: betaU writes `/`, next time ``, at the end of the search page's search box and presses Enter, so Upwork searches again without a reload; Upwork ignores the sign; if the search does not start, the same search is loaded as an address; the Find Work feed has no search box, so it is reloaded) |
+| Watch rules | Dashboard → **Watch rules**: read each new job in **Preview (no tab)** (default, 1.7.0) or **New tab**; refresh the watched page every 2 / 5 / 10 / 15 / 30 / 60 minutes or any other (2–240, default 10); job tabs open at once 1–5 (default 1; New tab only); open the next job (tab) every 4 s (at once) / 10 s / 30 s / 1 / 2 / 5 min or any other (4–600 s), e.g. 5 tabs, one a minute = 5 jobs over 5 minutes; refresh method **Whole page** (reload) or **Search box ( / )** (1.6.3: betaU writes `/`, next time ``, at the end of the search page's search box and presses Enter, so Upwork searches again without a reload; Upwork ignores the sign; if the search does not start, the same search is loaded as an address; the Find Work feed has no search box, so it is reloaded) |
 
 A job saved again is updated on romva. Its status and notes there are kept.
 
@@ -184,6 +184,26 @@ watched search page. betaU waits for it instead of skipping the job:
 - still there after 15 s: that tab comes to the front, and the log says to click its box; betaU goes on once it passes;
 - a job tab still held after 3 minutes is closed and its job opened once more at the end of the queue (not marked
   seen); held a second time, it is skipped like a page that did not load.
+
+## A job read in its preview (1.7.0)
+
+The user's choice: no job tab. One job at a time, the Watch rules' gap apart:
+
+1. betaU clicks the job's card on the watched page, as a person would; Upwork opens its preview (the panel on the right)
+   with the full description, the client's box and their reviews;
+2. betaU waits until the preview shows that job's title and "About the client", then up to 4 s for "Client's recent
+   history"; it presses "View more" there, reads the job (the preview's text, and Upwork's own data for that job's id
+   only) and saves it as from a job tab: filters, quick find, romva;
+3. it closes the preview: its back/close button, else Escape, else the browser's Back; still open: the watched page is
+   loaded again.
+
+The job's card gone from the page (a refresh), or its preview not drawn in 30 s: that job is opened in a new tab
+instead ("Not read in its preview … opening it in a new tab instead" in the log). The page is not refreshed while a job
+is in the preview. The watched page is usually a hidden tab, where Chrome slows the page's own timers: betaU's
+background keeps the time for the waits there.
+
+Tested on a stand-in search page in headless Chrome (real content.js and background.js), not yet on live Upwork:
+Upwork's preview panel and its close button were matched from the user's screenshot.
 
 ## The watch and Telegram
 

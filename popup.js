@@ -228,6 +228,13 @@ const TAB_CHOICES = [1, 2, 3, 4, 5];
 /** Seconds between two job tabs; 4 is the shortest ("At once"). */
 const GAP_CHOICES = [4, 10, 30, 60, 120, 300];
 const METHODS = ['page', 'soft'];
+/** 1.7.0: where a watch reads each job. */
+const OPEN_IN = ['preview', 'tab'];
+const OPEN_IN_NAMES = { preview: 'Preview (no tab)', tab: 'New tab' };
+const OPEN_IN_HELP = {
+  preview: 'betaU clicks the job’s card on the watched page, reads the full job from the preview Upwork opens (details, client, reviews), saves it and closes the preview. No job tab is opened. A job whose preview does not open is read in a new tab instead.',
+  tab: 'Each new job opens in its own tab, is read and saved, then the tab is closed.',
+};
 const METHOD_NAMES = { page: 'Whole page', soft: 'Search box ( / )' };
 const METHOD_HELP = {
   page: 'The watched page is reloaded, as when you press F5.',
@@ -247,6 +254,11 @@ function segments(box, choices, chosen, label, key) {
 }
 
 function drawRules(s) {
+  segments($('openin-seg'), OPEN_IN, s.openIn, (v) => OPEN_IN_NAMES[v], 'openIn');
+  $('openin-help').textContent = OPEN_IN_HELP[s.openIn];
+  const preview = s.openIn === 'preview';
+  $('tabs-rule').hidden = preview;
+  $('gap-label').textContent = preview ? 'Open the next job every' : 'Open the next job tab every';
   segments($('reload-seg'), RELOAD_CHOICES, s.reloadMinutes, (v) => `${v} min`, 'reloadMinutes');
   segments($('tabs-seg'), TAB_CHOICES, s.maxTabs, (v) => String(v), 'maxTabs');
   segments($('gap-seg'), GAP_CHOICES, s.openGapSeconds, gapName, 'openGapSeconds');
@@ -258,7 +270,9 @@ function drawRules(s) {
   // The rules in one sentence: "Up to 5 job tabs, a new one every 1 min: 5 jobs in about 5 min."
   const tabs = s.maxTabs;
   const span = Math.round((tabs * s.openGapSeconds) / 60);
-  $('rules-say').textContent = tabs === 1
+  $('rules-say').textContent = preview
+    ? `One job at a time in its preview${s.openGapSeconds > 4 ? `, the next one ${gapName(s.openGapSeconds)} after the one before` : ''}.`
+    : tabs === 1
     ? `One job tab at a time${s.openGapSeconds > 4 ? `, the next one ${gapName(s.openGapSeconds)} after the one before` : ''}.`
     : `Up to ${tabs} job tabs open, a new one ${s.openGapSeconds > 4 ? `every ${gapName(s.openGapSeconds)}` : 'right after another'}${span >= 1 ? `: ${tabs} jobs in about ${span} min` : ''}.`;
   // Another number of minutes: in the box (it shows the one chosen when it is not a segment).
