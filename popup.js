@@ -169,6 +169,7 @@ async function render() {
     );
   }
   watching.hidden = !status.watch;
+  drawWaiting(status.waiting || []);
 
   const last = $('last');
   last.replaceChildren();
@@ -274,6 +275,31 @@ $('reload-custom').addEventListener('change', (e) => {
   const v = Math.round(Number(e.target.value));
   if (Number.isFinite(v) && v >= 2 && v <= 240) void saveRule('reloadMinutes', v);
 });
+
+/**
+ * The jobs waiting (1.6.8): the watch's not opened yet, and those read and waiting
+ * for the quick find before their save. Title (a link to the job), what it waits
+ * for, and Remove: not opened or saved, and the watch does not queue it again.
+ */
+function drawWaiting(rows) {
+  const card = $('waiting');
+  const list = $('waiting-list');
+  $('waiting-title').textContent = `Waiting jobs (${rows.length})`;
+  list.replaceChildren(
+    ...rows.map((row) => {
+      const link = el('a', { href: row.url, target: '_blank', rel: 'noreferrer', class: 'grow waiting-job', title: row.title || row.url }, row.title || row.url);
+      const remove = el('button', { class: 'link small' }, 'Remove');
+      remove.addEventListener('click', async () => {
+        remove.disabled = true;
+        remove.textContent = 'Removing…';
+        await send({ type: 'betaU:waiting-remove', kind: row.kind, id: row.id });
+        await render();
+      });
+      return el('li', { class: 'row' }, link, el('span', { class: 'muted small waiting-what' }, row.what), remove);
+    }),
+  );
+  card.hidden = rows.length === 0;
+}
 
 render();
 setInterval(() => {

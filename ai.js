@@ -363,6 +363,8 @@ async function pollApiRuns() {
         else continue;
       }
       const { apiRuns: now = [] } = await session.get({ apiRuns: [] });
+      // Removed on the dashboard meanwhile: not saved.
+      if (!now.some((r) => r.runId === item.runId)) continue;
       await session.set({ apiRuns: now.filter((r) => r.runId !== item.runId) });
       await saveWaiting(item, quickFind);
     }
@@ -379,6 +381,51 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 });
 // A worker started again (Chrome stops an idle one): the runs it left go on.
 void pollApiRuns();
+
+/**
+ * The jobs read and waiting before their save (1.6.8, the dashboard's "Waiting
+ * jobs"): asked now in an AI's window, waiting for one, or romva's search with the key.
+ */
+async function aiWaitingJobs() {
+  const row = (kind, job, site, what) => ({ kind, id: job.upworkId, title: job.title || '', url: job.url || '', what: `${what} ${aiName(site)}` });
+  const rows = [];
+  for (const state of Object.values(await aiStates())) if (state.local && state.item) rows.push(row('asking', state.item.job, state.site, 'asking'));
+  const { preSave = [], apiRuns = [] } = await session.get({ preSave: [], apiRuns: [] });
+  for (const item of preSave) rows.push(row('ai', item.job, item.ask.site, 'waiting for'));
+  for (const item of apiRuns) rows.push(row('api', item.job, item.site, 'romva asking'));
+  return rows;
+}
+
+/** One of those taken off: not saved (it stays seen); the one asked now has its window closed and the next goes. True: removed. */
+async function removeAiWaiting(kind, id) {
+  const same = (job) => job && job.upworkId === id;
+  let title = null;
+  if (kind === 'asking') {
+    const state = await aiStateWhere((s) => s.local && same(s.item?.job));
+    if (state) {
+      title = state.item.job.title;
+      const left = await clearAiState(state);
+      if (!Object.keys(left || {}).length) await chrome.alarms.clear(AI_ALARM);
+      if (state.windowId) chrome.windows.remove(state.windowId).catch(() => undefined);
+      void takeNextTask();
+    }
+  } else if (kind === 'ai') {
+    title = await withPreSave(async (list) => {
+      const hit = list.find((w) => same(w.job));
+      return hit ? { list: list.filter((w) => w !== hit), result: hit.job.title } : { list: null, result: null };
+    });
+  } else if (kind === 'api') {
+    const { apiRuns = [] } = await session.get({ apiRuns: [] });
+    const hit = apiRuns.find((r) => same(r.job));
+    if (hit) {
+      title = hit.job.title;
+      await session.set({ apiRuns: apiRuns.filter((r) => r !== hit) });
+    }
+  }
+  if (title === null) return false;
+  await log('info', `Removed from the waiting list, not saved: ${title}`);
+  return true;
+}
 
 /** The waiting job to romva, once, with what its AI said (`quickFind`; null: nothing, romva searches after the save); a toast in the tab it was saved from. */
 async function saveWaiting(item, quickFind) {

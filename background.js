@@ -493,6 +493,35 @@ const shortUrl = (url) => {
   }
 };
 
+/**
+ * The dashboard's "Waiting jobs" (1.6.8): the watch's jobs not opened yet, then
+ * those read and waiting for the quick find before their save (ai.js).
+ * Each { kind: open | asking | ai | api, id, title, url, what }.
+ */
+async function waitingJobs(state) {
+  const toOpen = state.queue.map((q) => ({ kind: 'open', id: q.id, title: q.title || '', url: q.url || P.jobUrl(q.id), what: 'to open' }));
+  return [...toOpen, ...(await aiWaitingJobs())];
+}
+
+/** One taken off the list: not opened or saved, and kept as seen so the watch does not queue it again. */
+async function removeWaiting(kind, id) {
+  if (!id) return false;
+  let removed = false;
+  if (kind === 'open') {
+    const { queue } = await watchState();
+    const hit = queue.find((q) => q.id === id);
+    if (hit) {
+      await session.set({ queue: queue.filter((q) => q.id !== id) });
+      await log('info', `Removed from the waiting list, not opened: ${hit.title || P.jobUrl(id)}`);
+      removed = true;
+    }
+  } else {
+    removed = await removeAiWaiting(kind, id);
+  }
+  if (removed) await markSeen([id]);
+  return removed;
+}
+
 /** Reads the watched page's job links and queues the new ones. */
 async function collect() {
   const { watch } = await watchState();
@@ -566,12 +595,16 @@ async function pump() {
         return;
       }
       if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-      const [next, ...rest] = fresh.queue;
+      // Read again after the gap: a job removed on the dashboard meanwhile is not opened.
+      const latest = await watchState();
+      if (!latest.watch) return;
+      const [next, ...rest] = latest.queue;
+      if (!next) return;
       const tab = await chrome.tabs.create({ url: next.url, active: false, windowId: watch.windowId }).catch(() =>
         chrome.tabs.create({ url: next.url, active: false }),
       );
       const info = { id: next.id, title: next.title || '', openedAt: Date.now(), ...(next.cloudflareRetry ? { cloudflareRetry: true } : {}) };
-      await session.set({ queue: rest, open: { ...fresh.open, [tab.id]: info }, lastOpenAt: Date.now() });
+      await session.set({ queue: rest, open: { ...latest.open, [tab.id]: info }, lastOpenAt: Date.now() });
     }
   } finally {
     pumping = false;
@@ -756,6 +789,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             settings: s,
             filters: F.summary(stored.filter),
             watch: watch.watch,
+            waiting: await waitingJobs(watch),
             queued: watch.queue.length,
             opened: Object.keys(watch.open).length,
             today: stored.today.date === todayKey() ? stored.today.count || 0 : 0,
@@ -779,6 +813,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           return { ok: true };
         })(),
       );
+    case 'betaU:waiting-remove':
+      return reply(removeWaiting(String(message.kind || ''), String(message.id || '')).then((removed) => ({ ok: removed })));
     case 'betaU:clear-log':
       return reply(local.set({ log: [] }).then(() => ({ ok: true })));
     case 'betaU:forget-seen':
