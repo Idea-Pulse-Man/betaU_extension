@@ -289,3 +289,108 @@ test('the client’s name after a longer thank you', () => {
   assert.equal(name('Thanks for the project, Looking forward to more.'), null);
   assert.equal(name('Thanks for the great job, Neha.'), null);
 });
+
+test('the client’s box and recent history, as shown, for the quick find’s question', () => {
+  const page = [
+    'Send a proposal for: 16 Connects',
+    'About the client',
+    'Payment method verified',
+    'Rating is 5.0 out of 5.',
+    '5.0',
+    '4.99 of 5 reviews',
+    'United States',
+    'Jacksonville 10:00 PM',
+    '19 jobs posted',
+    '90% hire rate, 2 open jobs',
+    '$23K total spent',
+    '21 hires, 8 active',
+    '$17.56 /hr avg hourly rate paid',
+    '1,294 hours',
+    'Mid-sized company (10-99 people)',
+    'Member since Mar 9, 2020',
+    'Job link',
+    'https://www.upwork.com/jobs/~01abc',
+    'Client’s recent history (5)',
+    'Landing page',
+    'Rating is 5 out of 5.',
+    '5.0',
+    'Working with Anna was great.',
+    'To freelancer: Bob S.',
+    'Rating is 5 out of 5.',
+    'Great work, Bob.',
+    'Mar 2025 - Apr 2025',
+    'Billed: $500.00',
+    'Other open jobs by this Client (2)',
+    'Logo design',
+  ].join('\n');
+  const about = P.aboutClient(page);
+  assert.ok(about.startsWith('Payment method verified'));
+  assert.ok(about.includes('Jacksonville 10:00 PM'));
+  assert.ok(about.includes('90% hire rate, 2 open jobs'));
+  assert.ok(about.includes('21 hires, 8 active'));
+  assert.ok(about.endsWith('Member since Mar 9, 2020'));
+  assert.ok(!about.includes('Job link'));
+  const history = P.clientHistory(page);
+  assert.ok(history.startsWith('Client’s recent history (5)'));
+  assert.ok(history.includes('Working with Anna was great.'));
+  assert.ok(history.includes('Rating 5 of 5'));
+  assert.ok(history.includes('Mar 2025 - Apr 2025'));
+  // The client's review of the freelancer, and the freelancer's name, are left out.
+  assert.ok(!history.includes('To freelancer'));
+  assert.ok(!history.includes('Bob'));
+  assert.ok(!history.includes('Other open jobs'));
+  // The page's other layout: "To freelancer:" on the review's own line.
+  const inline = P.clientHistory(`Client's recent history (2)
+Ecommerce website content
+5.0 Allan is one of the best clients I have ever worked with.
+To freelancer: Junaise B.
+Rating is 5 out of 5.
+5.0 I have worked with Junaise for a few years.
+Jun 2024 - May 2025
+Billed: $554.24
+Market research
+5.0 Allan is such a fantastic client.
+To freelancer: Peiting L. 5.0 Excellent sourcing agent.
+Nov 2022 - Jan 2025`);
+  assert.ok(inline.includes('Allan is one of the best clients'));
+  assert.ok(inline.includes('Allan is such a fantastic client.'));
+  assert.ok(!/Junaise|Peiting|To freelancer|sourcing agent/.test(inline));
+  assert.equal(P.aboutClient('no box'), null);
+  assert.equal(P.clientHistory('no reviews'), null);
+});
+
+// ------------------------------------------------------------------ 1.6.0: read for the filters only
+
+test('extras: qualifications, screening questions, attachments, featured', () => {
+  const page = `Senior React Developer
+Featured
+Build a dashboard.
+Attachments
+brief-v2.pdf (1.2 MB)
+mockups.zip (8 MB)
+Preferred qualifications
+Talent type: Independent
+Job Success Score: At least 90%
+English level: Fluent
+Location: United States
+Languages: Spanish, Portuguese
+You will be asked to answer the following questions when submitting a proposal:
+1. Describe your recent experience with similar projects
+2. Do you have React Native experience?
+Activity on this job`;
+  assert.deepEqual(P.extras(page), {
+    qualificationsRead: true, questions: 2, attachments: 2, featured: true,
+    talent: 'independent', jss: 90, english: 'fluent', languages: ['Spanish', 'Portuguese'], prefLocation: 'United States',
+  });
+  const plain = P.extras('Build a site.\nHourly\nActivity on this job');
+  assert.deepEqual(plain, { qualificationsRead: true, questions: 0, attachments: 0, featured: false });
+  assert.equal(P.extras('Preferred qualifications\nTalent type: Independent or agency\n').talent, undefined);
+  assert.equal(P.extras('Preferred qualifications\nEnglish level: Native or bilingual\n').english, 'native');
+  assert.deepEqual(
+    P.extrasFromState({ job: { qualifications: { type: 'AGENCY', englishProficiency: 'CONVERSATIONAL', minJobSuccessScore: 80 }, questions: [{}, {}, {}], attachments: [], isPremium: true } }),
+    { talent: 'agency', english: 'conversational', jss: 80, questions: 3, attachments: 0, featured: true },
+  );
+  assert.equal(P.fromCard('Featured\nPosted 2 hours ago\nFix my site').featured, true);
+  // Never sent to romva: not one of the fields it keeps.
+  assert.ok(!P.FIELDS.includes('extras'));
+});

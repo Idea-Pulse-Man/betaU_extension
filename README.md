@@ -27,25 +27,47 @@ The romva address is `https://romva.space`. To use a local server, open **Server
 
 | What | How |
 |---|---|
-| Save one job | Open a job on Upwork (its own page, or the details panel of a search / Find Work page), then click the green romva button (bottom left; drag it anywhere, the place is remembered), or press **Alt+Shift+S**, or use the side panel |
-| Watch a page | Open an Upwork search or Find Work page → side panel (click the betaU icon) → **Watch this page**. betaU opens each job it has not seen, a few tabs at a time, saves it, closes it, and reloads the page every few minutes for new ones. **Stop watching** in the side panel, or close that tab |
-| Filters | Popup → **Filters** → **Edit**. A watch saves only the jobs that match. **Search Upwork with these and watch** opens an Upwork search made from them and watches it |
-| Settings | Popup → **Watch settings**: tabs at once (1–5, default 1), reload every 5–60 minutes (default 10) |
+| Save one job | Open a job on Upwork (its own page, or the details panel of a search / Find Work page), then click the green romva button (bottom left; drag it anywhere, the place is remembered), or press **Alt+Shift+S**, or **Save this job** on the dashboard |
+| Watch pages | 1.8.0: **several pages at once** (up to 6), each with its own Watch rules. Open an Upwork search (set Upwork's own filters there: keywords, category, budget…) or a Find Work page, then press the **romva button** on that page (blue ring: not watched; green with a live dot: watched, click to stop) or **Alt+W**, or press **Watch** next to it under *Pick a page to watch* on the dashboard (the betaU icon opens it). betaU reads each new job that matches your filters (in its preview by default: no job tab), saves it, and refreshes the page every few minutes. Changing Upwork's filters on a watched page: the watch follows the new address. A job on two watched pages is read once. **Stop** on the page's card (or **Stop all**), the romva button, or close that tab. **Open an Upwork search with my filters** opens one, not watched yet |
+| Waiting jobs | Dashboard → **Waiting jobs** (1.6.8, shown when any wait): each job's title (a link to it on Upwork), what it waits for (*to open*: the watch has not opened it yet; *waiting for / asking Gemini*: read, its quick find in betaU's window; *romva asking …*: the quick find with your API key), and **Remove**: not opened or saved, and kept as seen so the watch does not queue it again (the one asked now has its AI window closed) |
+| Filters | Dashboard → the **Filters** sidebar on the left (saved as you change it). A watch saves only the jobs that match. they are shared by every watched page |
+| Watch rules | Each watched page's card → **Watch rules** (1.8.0: per page; *Rules for new pages* = what a page starts with): read each new job in **Preview (no tab)** (default, 1.7.0) or **New tab**; refresh the watched page every 2 / 5 / 10 / 15 / 30 / 60 minutes or any other (2–240, default 10); job tabs open at once 1–5 (default 1; New tab only); open the next job (tab) every 4 s (at once) / 10 s / 30 s / 1 / 2 / 5 min or any other (4–600 s), e.g. 5 tabs, one a minute = 5 jobs over 5 minutes; refresh method **Whole page** (reload) or **Search box ( / )** (1.6.3: betaU writes `/`, next time ``, at the end of the search page's search box and presses Enter, so Upwork searches again without a reload; Upwork ignores the sign; if the search does not start, the same search is loaded as an address; the Find Work feed has no search box, so it is reloaded) |
 
 A job saved again is updated on romva. Its status and notes there are kept.
 
 ### Filters
 
-Keywords (any of / none of), job terms (hourly or fixed, pay, period, hours, experience), client details (payment
-verified, review score, reviews, spend, hires, hire rate, country), freelancer location, and competition and time
-(proposals, posted time, Connects). A job must match every option chosen.
+The dashboard's sidebar (1.6.0, like Vollna's filters), in collapsible sections with a count of what is chosen in each:
+
+- **Keywords**: words or phrases (tags, or one per line), searched in title / description / skills; exclude keywords
+  (a switch) and where; **Advanced search mode**: `AND`, `OR`, `NOT`, `"exact phrase"`, `( )`, `word*` (a bad query
+  is shown in red and not used).
+- **Job terms**: hourly / fixed, hourly rate min–max, fixed budget min–max, hide projects without budget, placeholder
+  budgets ($5 or less), filter by the lower value of an hourly range, required Connects min–max.
+- **Client details**: client rank (Risky / Medium / Good / Excellent: betaU's own score, 0–100, from payment verified,
+  spend, hires, hire rate, rating and reviews; ⓘ in the sidebar shows how), payment verified, spend, hires, rating,
+  reviews, hire rate, average hourly rate paid, new clients, preferred / avoided client countries.
+- **Freelancer location**: U.S.-only and U.K.-only jobs (include / exclude / only), preferred / avoided location
+  qualifications, jobs without a preferred location, your account's country.
+- **Freelancer qualifications** (job page only): talent type, English level, Job Success Score, languages.
+- **Advanced job preferences**: featured, experience level, project length, hours per week, screening questions,
+  attachments.
+- **Categories**: Upwork categories to include / exclude.
+- **Advanced filters**: description length, client registration date (more / less than N months, or dates).
+- **Competition and time**: proposals so far, posted in the last N hours.
+
+A job must match every option chosen.
 
 - A job is checked on the list first. When its card already rules it out, it is not opened. Otherwise it is opened and
   checked in full before it is saved.
 - A detail the job does not state does not rule it out. Two switches differ: jobs that show no pay (kept unless
   switched off), and new clients with no reviews, hires or spend (left out by any client minimum unless switched on).
-- Jobs that did not match are not opened again until the filters are saved again; then they get another look.
-- Saving a job by hand ignores the filters.
+- A job that does not match is skipped **before any AI and before romva hears of it**: no quick find, nothing sent.
+  The log says `Skipped: <why> · <title>`; it stays in this Chrome.
+- Jobs that did not match are not opened again until the filters change; then they get another look.
+- Saving a job by hand always saves it and sends it to romva; the toast says when it does not match your filters.
+- Talent type, English level, JSS, languages, screening questions, attachments and "featured" are read from the job
+  page for the filters only; they are not sent to romva.
 - The Upwork search carries only the options Upwork has itself (`searchUrl` in `lib/filter.js`); the rest are checked
   by betaU.
 
@@ -53,7 +75,7 @@ betaU remembers the jobs this Chrome has seen: saved ones, ones it could not rea
 sign in. It never opens those again, so a job you delete on romva stays deleted. **Forget the jobs this Chrome has
 seen** in Watch settings clears that list.
 
-The side panel shows how many jobs were saved today, the watch's counts (saved, waiting, open, no match, failed), the last job with
+The dashboard (a full tab since 1.5.3; it was the side panel) shows how many jobs were saved today, the watch's counts (saved, waiting, open, no match, failed), the last job with
 how many of its details were found (and which were not), and an activity log with **Clear**.
 
 ## How a job is read
@@ -73,7 +95,7 @@ The company comes from Upwork's own data when it is there, else from the descrip
 ("Company: Acme", "At Acme, we…"). The industry and company size ("Sales & Marketing", "Small company (2-9 people)") are read only
 from what "About the client" shows. All are plain text rules: reading and saving jobs uses no AI and sends nothing to one.
 
-Upwork changes its pages from time to time. When the side panel's last job says details were "Not found on the page",
+Upwork changes its pages from time to time. When the dashboard's last job says details were "Not found on the page",
 those are the parts to update in `lib/upwork-parse.js` (and `readDom` in `content.js`).
 
 ## AI searches you start on romva
@@ -90,21 +112,59 @@ in a new window of this Chrome:
 4. It hands the answer to romva (`POST /api/upwork/ai-tasks/:id/answer`) and closes the window. romva checks it. An answer
    that is not the JSON asked for is asked for once more, in a new chat.
 
-### The quick find (1.4.0)
+### The quick find before the save (1.5.0)
 
-After each job is saved (a watch's too), romva finds the job poster and the company's CEO or founders without AI, then
+betaU saves a job in this order:
+
+1. It reads the job by its rules (no AI): the job, the client's box ("About the client": payment, rating, place, jobs
+   posted, hire rate, open jobs, spent, hires, average rate, hours, company size, member since) and all their reviews
+   (the freelancers' reviews of the client only: the "To freelancer:" part is left out, 1.5.1).
+2. It asks romva what to ask your quick-find AI (`POST /api/upwork/quick-find/question`). The question has the title,
+   description, the client's box and numbers, and their reviews, and asks for the poster's name, company, city and
+   country, and the poster's and the company's CEO or founders with LinkedIn, email and phone.
+3. It asks that AI in a window that does not take the focus, then sends the job **once**, with the answer
+   (`quickFind: { site, answer }`). romva fills the poster's name, company, city and country where the rules found
+   nothing (never over what they found), adds the people, and asks nothing more for the job.
+
+No question (quick find Off, an API key romva uses itself, the job searched before, the client known from another job,
+or an older romva): the job is saved at once, as before. Jobs wait one at a time per AI, 15 at most, 30 minutes at most; the AI
+has 5 minutes per job. A signed-out AI, a full list or a long wait: the job is saved right away with the reason
+(`quickFind: { site, failed }`), shown on romva as the quick find's failure. A watch closes each job's tab when it is
+read; its job is saved when its AI answers. A search you start on romva goes first; the waiting job goes back in line.
+
+**Nothing found, skipped (1.6.6).** A watch's job is **not sent to romva** when the quick find answered but found nothing
+about the client: no name, poster, company, website, company LinkedIn / email / phone, and nobody under "people" (a city or
+country alone does not count), or no JSON at all. The log says "Skipped: … found nothing about the client"; the job stays
+seen, so the watch does not open it again. A client name or company betaU read on the page itself counts as found. A job
+you save by hand is always saved. An AI that did not answer (signed out, a check, no window, a full list) is not a finding:
+the job is saved with the reason, as before.
+
+**With your API key too (1.6.7).** When romva would ask your quick-find AI with your API key (`why: 'key'`), it now asks
+**before** the save as well: betaU starts it (`POST /api/upwork/quick-find/run` → a run id), asks for it every 3 seconds
+(`GET /api/upwork/quick-find/run/:id`: an extension worker's request may not wait 30 s), then saves the job once with the
+answer (`quickFind: { site, answer, via: 'api' }`) or skips it as above. The runs wait in `storage.session` (`apiRuns`), so a
+restarted worker goes on with them. romva's search failed: saved with the reason. romva restarted (404): saved at once, and
+romva searches after the save. More than 6 minutes, or an older romva: saved without it.
+
+### The quick find romva queues (1.4.0, older betaU)
+
+For a job saved without the question above (an older betaU), after each save romva finds the job poster and the company's CEO or founders without AI, then
 asks your quick-find AI (Gemini unless you chose another on My profile, or Off) at the **light** level. With that AI's key
 romva asks it itself; without one, the search waits for betaU. betaU takes it a few seconds after the save, and every
-minute (`GET /api/upwork/ai-tasks/next`), in a window that does not take the focus, with a light model: ChatGPT GPT-6 at
+minute (`GET /api/upwork/ai-tasks/next`), in a window that does not take the focus, with a light model: ChatGPT GPT-6.2 Sol at
 low effort, Claude and DeepSeek without deep thinking; Gemini and Grok with their own default. A search you start on romva
 is deep (thinking on, high effort) and goes first: a quick find running then is stopped. When an AI is signed out (or wants
 a "verify you are human" check), quick finds wait 30 minutes; romva sends the Telegram alert once. A quick find not taken
 in 2 hours is given up.
 
+Since 1.5.2 the model and effort in the window are the ones set on romva's Upwork → My profile → **AI models**, apart for
+the quick find and for Find people / Find contact info (romva sends them as `choice` with each search). The light / deep
+choices above are only used with an older romva that sends none.
+
 Every call says betaU's version (`X-BetaU-Version`): romva's study log notes the jobs where an AI found the client's
 name, company or website in the job's own text and these rules missed it, so the next betaU can find them without AI.
 
-One search at a time, 10 minutes at most. When the AI is signed out, or wants a "verify you are human" check, the window
+One search per AI at a time, 10 minutes at most; different AIs run side by side (1.6.1: a Gemini quick find does not wait for a ChatGPT Find people). When the AI is signed out, or wants a "verify you are human" check, the window
 stays open: sign in there and search again. Sign in to your AIs in this Chrome first.
 
 `lib/ai-ask.js` is altv's `ai-ask.js` with betaU's own message names. After altv's changes, make it again with
@@ -112,6 +172,48 @@ stays open: sign in there and search again. Sign in to your AIs in this Chrome f
 
 OpenAI's terms list automatically extracting ChatGPT's answers as not allowed, so the account could be limited. An API
 key on My profile avoids the new window.
+
+## Cloudflare's check (1.6.4)
+
+Upwork sometimes shows Cloudflare's "Just a moment…" / "Verify you are human" page in place of a job or the
+watched search page. betaU waits for it instead of skipping the job:
+
+- it usually passes by itself in a few seconds; then the watch goes on by itself (the job is read and saved, the
+  next job tab opens);
+- no new job tab opens while a check is up (it would only meet the check too);
+- still there after 15 s: that tab comes to the front, and the log says to click its box; betaU goes on once it passes;
+- a job tab still held after 3 minutes is closed and its job opened once more at the end of the queue (not marked
+  seen); held a second time, it is skipped like a page that did not load.
+
+## Filters on the card first (1.7.1)
+
+Before a job is clicked, its card is checked with the search page's own data for it (Upwork keeps it behind each
+card: the whole description, every skill, the exact posted time, pay, level, duration, workload, proposals, the
+client's country, payment verified, spent, reviews and rating). A card that does not match is never clicked or
+opened; the log says "Skipped from the card: title (why)". With that data the card also rules on your words (the whole
+description, not only the start the card shows), the description's length and a missing rate. Only what the job
+itself shows waits for its preview: the client's rank, hires and hire rate, the freelancer location, qualifications,
+screening questions and attachments. A card whose data cannot be read is checked on its text, as before.
+
+## A job read in its preview (1.7.0)
+
+The user's choice: no job tab. One job at a time, the Watch rules' gap apart:
+
+1. betaU clicks the job's card on the watched page, as a person would; Upwork opens its preview (the panel on the right)
+   with the full description, the client's box and their reviews;
+2. betaU waits until the preview shows that job's title and "About the client", then up to 4 s for "Client's recent
+   history"; it presses "View more" there, reads the job (the preview's text, and Upwork's own data for that job's id
+   only) and saves it as from a job tab: filters, quick find, romva;
+3. it closes the preview: its back/close button, else Escape, else the browser's Back; still open: the watched page is
+   loaded again.
+
+The job's card gone from the page (a refresh), or its preview not drawn in 30 s: that job is opened in a new tab
+instead ("Not read in its preview … opening it in a new tab instead" in the log). The page is not refreshed while a job
+is in the preview. The watched page is usually a hidden tab, where Chrome slows the page's own timers: betaU's
+background keeps the time for the waits there.
+
+Tested on a stand-in search page in headless Chrome (real content.js and background.js), not yet on live Upwork:
+Upwork's preview panel and its close button were matched from the user's screenshot.
 
 ## The watch and Telegram
 
@@ -130,7 +232,8 @@ node --test test/*.test.mjs
 | File | |
 |---|---|
 | `manifest.json` | Chrome extension manifest (MV3) |
-| `background.js` | Sign-in with a token, saving a job, watching a page |
+| `background.js` | Sign-in with a token, reading and saving a job |
+| `watch.js` | Watching pages (1.8.0: several, each with its own rules): cards, filters on the card, preview or tab, refresh, Cloudflare, Alt+W |
 | `content.js`, `content.css` | On upwork.com: the Save button, the job's visible details, a page's job links |
 | `lib/upwork-parse.js` | Reading a job from Upwork's data and from its text; shared by both |
 | `lib/filter.js` | The filter options, checking a job against them, and the Upwork search link |
@@ -138,8 +241,8 @@ node --test test/*.test.mjs
 | `ai.js` | An AI asked in a new window, for a search started on romva |
 | `romva-bridge.js` | On romva.space: says betaU is here and whose it is, passes a search's id on |
 | `lib/ai-ask.js`, `tools/sync-ai-ask.mjs` | Typing into an AI and reading its answer: altv's copy, made by the script |
-| `filters.html`, `filters.js`, `filters.css` | The Filters page |
-| `popup.html`, `popup.js`, `popup.css` | The side panel (the betaU icon opens it) |
+| `filter-panel.js` | The dashboard's filter sidebar |
+| `popup.html`, `popup.js`, `popup.css` | The dashboard, a full tab (the betaU icon opens it, or brings the open one to the front) |
 | `icons/` | Icons (`python icons/make_icons.py` draws them) |
 
 ## Open on Upwork (1.4.1)

@@ -1,23 +1,25 @@
 /*
  * betaU's AI searches: Find people, or Find contact info with an AI, that the
  * user started on romva without an API key for that AI — and the quick find
- * romva queues after each saved job (light: a fast model, no deep thinking).
- * betaU takes the queued ones itself: after each save, and every minute
- * (GET /api/upwork/ai-tasks/next), in a window that does not take the focus.
- * A search the user starts goes first: a quick find running then is stopped.
- * A signed-out AI pauses the quick finds for 30 minutes.
+ * (light: a fast model, no deep thinking). Since 1.5.0 the quick find comes
+ * BEFORE the save: a job betaU read waits here (`preSave`), its AI is asked,
+ * and the job goes to romva once, with the answer. A quick find romva still
+ * queues (an older flow) is taken after each save and every minute
+ * (GET /api/upwork/ai-tasks/next). All in a window that does not take the focus.
+ * A search the user starts goes first: a waiting job goes back in line, a
+ * queued quick find is stopped. A signed-out AI pauses the quick finds for 30
+ * minutes, and the jobs waiting are saved without it.
  *
  * The romva page hands betaU only the search's id (romva-bridge.js). betaU reads
  * the question from romva with its own token — only this user's searches — opens
  * the AI in a new window of this Chrome, asks there (lib/ai-ask.js, made from
  * altv's), and hands the answer back to romva, so it arrives even when the romva
  * page was closed. An answer that is not the JSON asked for is asked for once
- * more in a new chat. One search at a time, 10 minutes at most. A signed-out AI
+ * more in a new chat. One search per AI at a time (different AIs side by side, 1.6.1), 10 minutes at most. A signed-out AI
  * leaves its window open to sign in there.
  *
- * Reading and saving Upwork jobs uses no AI (lib/upwork-parse.js): only these
- * searches, started by the user, do. State is in storage.session, so a worker
- * that sleeps meanwhile loses nothing.
+ * Reading Upwork jobs uses no AI (lib/upwork-parse.js): only these searches
+ * do. State is in storage.session, so a worker that sleeps meanwhile loses nothing.
  *
  * Loaded by background.js (importScripts, at its end): it uses its api(), log(),
  * session and signedIn().
@@ -28,6 +30,11 @@ const AI_ALARM = 'betaU-ai';
 const AI_LIMIT_MS = 10 * 60_000;
 const NEXT_ALARM = 'betaU-ai-next';
 const PAUSE_MS = 30 * 60_000;
+/** A job waiting to be saved: its AI has 5 minutes, it waits 30 at most, and 15 wait at most. */
+const PRESAVE_LIMIT_MS = 5 * 60_000;
+const PRESAVE_WAIT_MS = 30 * 60_000;
+const PRESAVE_MAX = 15;
+const limitOf = (state) => (state.local ? PRESAVE_LIMIT_MS : AI_LIMIT_MS);
 const AI_NAMES = { chatgpt: 'ChatGPT', gemini: 'Gemini', claude: 'Claude', deepseek: 'DeepSeek', grok: 'Grok' };
 const aiName = (site) => AI_NAMES[site] || site;
 
@@ -53,11 +60,52 @@ function aiChatUrl(site) {
   }
 }
 
-async function aiState() {
-  const { aiTask = null } = await session.get({ aiTask: null });
-  return aiTask;
+/*
+ * One search per AI at a time, different AIs side by side (1.6.1): Gemini's quick find
+ * does not wait for a ChatGPT Find people. storage.session `aiTasks`: { [site]: state }.
+ */
+let aiLock = Promise.resolve();
+/** One change of the AIs' states at a time. `change(map)` → the new map, or null (unchanged). */
+function withAi(change) {
+  const run = aiLock.then(async () => {
+    const { aiTasks = {} } = await session.get({ aiTasks: {} });
+    const next = await change(aiTasks);
+    if (next) await session.set({ aiTasks: next });
+    return next || aiTasks;
+  });
+  aiLock = run.catch(() => undefined);
+  return run;
 }
-const setAiState = (aiTask) => session.set({ aiTask });
+async function aiStates() {
+  const { aiTasks = {} } = await session.get({ aiTasks: {} });
+  return aiTasks;
+}
+const aiStateOf = async (site) => (await aiStates())[site] || null;
+const aiStateWhere = async (test) => Object.values(await aiStates()).find(test) || null;
+const setAiState = (state) => withAi((map) => ({ ...map, [state.site]: state }));
+/** That search's state gone (another search of the same AI started since is left alone). */
+const clearAiState = (state) =>
+  withAi((map) => {
+    if (!map[state.site] || map[state.site].taskId !== state.taskId) return null;
+    const next = { ...map };
+    delete next[state.site];
+    return next;
+  });
+/** Still within its time. */
+const isLive = (state) => Boolean(state) && Date.now() - state.startedAt < limitOf(state);
+
+/** A signed-out AI (or a "verify you are human" check) waits 30 minutes; the other AIs go on. */
+async function pausedSites() {
+  const { aiPaused = {} } = await session.get({ aiPaused: {} });
+  return Object.keys(aiPaused).filter((site) => aiPaused[site] > Date.now());
+}
+async function pauseAi(site, ms) {
+  const { aiPaused = {} } = await session.get({ aiPaused: {} });
+  await session.set({ aiPaused: { ...aiPaused, [site]: ms ? Date.now() + ms : 0 } });
+}
+
+/** Each AI's window a little apart, so two open at once do not hide each other. */
+const windowLeft = (site) => 40 + Math.max(0, Object.keys(AI_NAMES).indexOf(site)) * 60;
 
 function tabLoaded(tabId, ms = 60_000) {
   return new Promise((resolve) => {
@@ -83,7 +131,8 @@ async function askInTab(tabId, task) {
 }
 
 /**
- * The model, by the search's level. light (the quick find): fast, no deep
+ * The model, by the search's level, when romva sends no choice (an older romva;
+ * 1.5.2+ uses the user's My profile choice). light (the quick find): fast, no deep
  * thinking. deep (a search started on romva): thinking on, high effort. Gemini
  * and Grok ask with their own default. ChatGPT's temporary chat has no mode
  * switch, so only its model and effort are chosen.
@@ -92,7 +141,7 @@ function modelChoice(site, level) {
   const deep = level !== 'light';
   switch (site) {
     case 'chatgpt':
-      return { model: 'GPT-6', effort: deep ? 'high' : 'low' };
+      return { model: 'GPT-6.2 Sol', effort: deep ? 'high' : 'low' };
     case 'claude':
       return { thinking: deep };
     case 'deepseek':
@@ -102,12 +151,16 @@ function modelChoice(site, level) {
   }
 }
 
+/** The user's choice on romva's My profile (1.5.2, romva sends it), else the level's own. */
+const choiceOf = (state) =>
+  state.choice && typeof state.choice === 'object' && !Array.isArray(state.choice) ? state.choice : modelChoice(state.site, state.level);
+
 const askTask = (state, question) => ({
   id: state.taskId,
   site: state.site,
   message: question,
   // Web search: ChatGPT's search hint (in the address), DeepSeek's Search switch.
-  options: { webSearch: true, temporary: true, choice: modelChoice(state.site, state.level) },
+  options: { webSearch: true, temporary: true, choice: choiceOf(state) },
 });
 
 /**
@@ -127,22 +180,26 @@ async function startAiTask(taskId, options = {}) {
   }
 }
 
-async function openAiTask(taskId, { auto = false } = {}) {
+async function openAiTask(taskId, { auto = false, site: knownSite = null } = {}) {
   if (!(await signedIn())) throw new Error('betaU is not signed in. Open betaU and paste your token.');
-  const now = await aiState();
-  if (now && Date.now() - now.startedAt < AI_LIMIT_MS) {
+  // Which AI first (a peek leaves the search waiting on romva): only that AI's window has to be free.
+  const site = knownSite || (await api(`/api/upwork/ai-tasks/${encodeURIComponent(taskId)}?peek=1`)).site;
+  const now = await aiStateOf(site);
+  if (isLive(now)) {
     if (now.taskId === taskId) return { ok: true };
     if (auto || !now.auto) throw new Error(`betaU is asking ${aiName(now.site)} for another search now. Try again when it is done.`);
-    await endAiTask(now, 'Stopped for a search started on romva.');
+    // A job waiting to be saved goes back to the front of the line; a quick find of romva's stops.
+    if (now.local) await endAiTask(now, null, { requeue: true });
+    else await endAiTask(now, 'Stopped for a search started on romva.');
   } else if (now) {
-    await endAiTask(now, 'The AI did not answer in 10 minutes.');
+    await endAiTask(now, `The AI did not answer in ${limitOf(now) / 60_000} minutes.`);
   }
   const task = await api(`/api/upwork/ai-tasks/${encodeURIComponent(taskId)}`);
-  const made = await chrome.windows.create({ url: aiChatUrl(task.site), type: 'popup', width: 520, height: 720, left: 40, top: 40, focused: !auto });
+  const made = await chrome.windows.create({ url: aiChatUrl(task.site), type: 'popup', width: 520, height: 720, left: windowLeft(task.site), top: 40, focused: !auto });
   const tabId = made.tabs?.[0]?.id;
   if (!tabId) throw new Error('betaU could not open a window.');
   const level = task.level === 'light' ? 'light' : 'deep';
-  const state = { taskId: task.id, site: task.site, kind: task.kind, level, auto: Boolean(task.auto), windowId: made.id, tabId, startedAt: Date.now() };
+  const state = { taskId: task.id, site: task.site, kind: task.kind, level, choice: task.choice ?? null, auto: Boolean(task.auto), windowId: made.id, tabId, startedAt: Date.now() };
   await setAiState(state);
   await chrome.alarms.create(AI_ALARM, { periodInMinutes: 1 });
   const what = task.kind === 'linkedin' ? (state.auto ? 'Quick find (people)' : 'Find people') : 'Find contact info';
@@ -153,26 +210,318 @@ async function openAiTask(taskId, { auto = false } = {}) {
   return { ok: true };
 }
 
-/** The search's end here: the window closed (kept for a sign-in), the state cleared. `failReason`: told to romva first. */
-async function endAiTask(state, failReason, { keepWindow = false } = {}) {
+/**
+ * The search's end here: the state cleared, the window closed (kept for a sign-in).
+ * romva's search: `failReason` is told to romva. A job waiting to be saved
+ * (`state.local`): saved now, with the `answer` or the reason; `requeue`: back
+ * to the front of the line instead.
+ */
+async function endAiTask(state, failReason, { keepWindow = false, answer = undefined, requeue = false } = {}) {
+  // Cleared first: the window's closing, or the alarm, then finds nothing left to end.
+  const left = await clearAiState(state);
+  if (!Object.keys(left).length) await chrome.alarms.clear(AI_ALARM);
+  if (!keepWindow && state.windowId) chrome.windows.remove(state.windowId).catch(() => undefined);
+  if (state.local) {
+    if (requeue) {
+      await withPreSave(async (list) => ({ list: [state.item, ...list], result: null }));
+      return;
+    }
+    if (failReason) await log('error', `${aiName(state.site)}: ${failReason}`);
+    await saveWaiting(state.item, answer !== undefined ? { site: state.site, answer } : { site: state.site, failed: failReason || 'The AI did not answer.' });
+    return;
+  }
   if (failReason) {
     await api(`/api/upwork/ai-tasks/${state.taskId}/failed`, { method: 'POST', body: { reason: failReason } }).catch(() => undefined);
     await log('error', `${aiName(state.site)}: ${failReason}`);
   }
-  await setAiState(null);
-  await chrome.alarms.clear(AI_ALARM);
-  if (!keepWindow && state.windowId) chrome.windows.remove(state.windowId).catch(() => undefined);
+}
+
+// ------------------------------------------------------------------ jobs waiting to be saved
+
+/*
+ * A job betaU has read is saved only after the quick-find AI answered about it
+ * (background.js saveTab): the waiting list is storage.session's `preSave`,
+ * [{ job, source, ask: { site, level, question, retry }, tabId, at }], asked
+ * one at a time per AI, before romva's own queue. A signed-out AI, a full list or a
+ * long wait: the job is saved at once, with the reason.
+ */
+
+let preSaveLock = Promise.resolve();
+
+/** One change of the list at a time (a watch reads several tabs at once). `change(list)` → { list (null: unchanged), result }. */
+function withPreSave(change) {
+  const run = preSaveLock.then(async () => {
+    const { preSave = [] } = await session.get({ preSave: [] });
+    const { list, result } = await change(preSave);
+    if (list) await session.set({ preSave: list });
+    return result;
+  });
+  preSaveLock = run.catch(() => undefined);
+  return run;
+}
+
+/** Puts a read job on the list: { ok: true }, else { ok: false, why } and it is saved at once. */
+async function waitBeforeSave(item) {
+  const name = aiName(item.ask.site);
+  if ((await pausedSites()).includes(item.ask.site)) return { ok: false, why: `${name} could not be used a moment ago (signed out, or a check). Not asked.` };
+  const result = await withPreSave(async (list) => {
+    if (list.some((w) => w.job.upworkId === item.job.upworkId)) return { list: null, result: { ok: true } };
+    if (list.length >= PRESAVE_MAX) return { list: null, result: { ok: false, why: `${PRESAVE_MAX} jobs were already waiting for ${name}. Not asked.` } };
+    return { list: [...list, { ...item, at: Date.now() }], result: { ok: true } };
+  });
+  if (result.ok) void takeNextTask();
+  return result;
+}
+
+/**
+ * The quick find answered but found nothing about the client (1.6.6): no name,
+ * no company, no website, no company LinkedIn/email/phone, nobody under
+ * "people"; only a city or country at most, or no JSON at all. A name or
+ * company betaU read on the page itself counts as found.
+ */
+function foundNothing(answer, job) {
+  if (job.clientName || job.clientCompany || (job.clientNames && job.clientNames.length)) return false;
+  const text = String(answer || '');
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  let a;
+  try {
+    a = JSON.parse(text.slice(start, end + 1));
+  } catch {
+    return true;
+  }
+  if (!a || typeof a !== 'object') return true;
+  const real = (v) => {
+    const s = String((v && typeof v === 'object' ? v.value : v) ?? '').trim();
+    return s !== '' && !/^(unknown|not (known|found|available)|n\/?a|none|null|-+|\?)$/i.test(s);
+  };
+  const company = a.company && typeof a.company === 'object' ? a.company : {};
+  const any = [a.client_name, a.poster_name, company.name, company.website, company.linkedin, company.email, company.phone].some(real);
+  const more = [company.more_emails, company.more_phones].some((list) => Array.isArray(list) && list.some(real));
+  const people = Array.isArray(a.people) && a.people.some((p) => p && typeof p === 'object' && real(p.name));
+  return !any && !more && !people;
+}
+
+/*
+ * The quick find with the user's API key (1.6.7): romva asks the AI before the
+ * save (POST /api/upwork/quick-find/run) and betaU asks for the answer every few
+ * seconds (an extension worker's request may not wait 30 s), then saves the job
+ * once with it, or skips a watch's job it found nothing about (saveWaiting), as
+ * with the window. storage.session `apiRuns`: [{ runId, site, job, source, tabId, at }];
+ * a restarted worker goes on with them (the alarm, and the start below).
+ */
+const API_RUN_ALARM = 'betaU-api-runs';
+const API_RUN_POLL_MS = 3000;
+/** romva's search may take 3 minutes; after this the job is saved without it. */
+const API_RUN_MAX_MS = 6 * 60_000;
+
+/** Starts romva's search with the key for a job betaU read: { site } (saved when it answers), or null: save at once. */
+async function startApiRun(job, source, tabId) {
+  let run;
+  try {
+    run = (await api('/api/upwork/quick-find/run', { method: 'POST', body: { job: forRomva(job) } }))?.run;
+  } catch {
+    // An older romva (no such route), or unreachable for a moment: saved at once, romva searches after the save.
+    return null;
+  }
+  if (!run?.id) return null;
+  const { apiRuns = [] } = await session.get({ apiRuns: [] });
+  await session.set({ apiRuns: [...apiRuns, { runId: run.id, site: run.site, job, source, tabId: source === 'page' ? tabId : null, at: Date.now() }] });
+  await chrome.alarms.create(API_RUN_ALARM, { periodInMinutes: 1 });
+  await log('ai', `Read: ${job.title}. Asking ${aiName(run.site)} with your API key on romva, then saving.`, { url: job.url });
+  scheduleApiRuns();
+  return { site: run.site };
+}
+
+let apiRunTimer = null;
+function scheduleApiRuns() {
+  if (apiRunTimer) return;
+  apiRunTimer = setTimeout(() => {
+    apiRunTimer = null;
+    void pollApiRuns();
+  }, API_RUN_POLL_MS);
+}
+
+let apiRunsBusy = false;
+/** Each run waiting: still searching (asked again soon), or its job saved / skipped now. */
+async function pollApiRuns() {
+  if (apiRunsBusy) return;
+  apiRunsBusy = true;
+  try {
+    const { apiRuns = [] } = await session.get({ apiRuns: [] });
+    for (const item of apiRuns) {
+      let quickFind;
+      try {
+        const run = await api(`/api/upwork/quick-find/run/${item.runId}`);
+        if (run?.status === 'done') quickFind = { site: item.site, via: 'api', ...(typeof run.answer === 'string' ? { answer: run.answer } : { failed: run.failed || 'The search failed.' }) };
+        else if (Date.now() - item.at > API_RUN_MAX_MS) quickFind = { site: item.site, via: 'api', failed: 'romva’s search with the API key took too long.' };
+        else continue;
+      } catch (error) {
+        // romva restarted (the search is gone): saved without it, and romva searches after the save.
+        if (error.status === 404) quickFind = null;
+        else if (Date.now() - item.at > API_RUN_MAX_MS) quickFind = { site: item.site, via: 'api', failed: `romva could not be reached: ${error.message}` };
+        else continue;
+      }
+      const { apiRuns: now = [] } = await session.get({ apiRuns: [] });
+      // Removed on the dashboard meanwhile: not saved.
+      if (!now.some((r) => r.runId === item.runId)) continue;
+      await session.set({ apiRuns: now.filter((r) => r.runId !== item.runId) });
+      await saveWaiting(item, quickFind);
+    }
+  } finally {
+    apiRunsBusy = false;
+  }
+  const { apiRuns: left = [] } = await session.get({ apiRuns: [] });
+  if (left.length) scheduleApiRuns();
+  else await chrome.alarms.clear(API_RUN_ALARM);
+}
+
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === API_RUN_ALARM) void pollApiRuns();
+});
+// A worker started again (Chrome stops an idle one): the runs it left go on.
+void pollApiRuns();
+
+/**
+ * The jobs read and waiting before their save (1.6.8, the dashboard's "Waiting
+ * jobs"): asked now in an AI's window, waiting for one, or romva's search with the key.
+ */
+async function aiWaitingJobs() {
+  const row = (kind, job, site, what) => ({ kind, id: job.upworkId, title: job.title || '', url: job.url || '', what: `${what} ${aiName(site)}` });
+  const rows = [];
+  for (const state of Object.values(await aiStates())) if (state.local && state.item) rows.push(row('asking', state.item.job, state.site, 'asking'));
+  const { preSave = [], apiRuns = [] } = await session.get({ preSave: [], apiRuns: [] });
+  for (const item of preSave) rows.push(row('ai', item.job, item.ask.site, 'waiting for'));
+  for (const item of apiRuns) rows.push(row('api', item.job, item.site, 'romva asking'));
+  return rows;
+}
+
+/** One of those taken off: not saved (it stays seen); the one asked now has its window closed and the next goes. True: removed. */
+async function removeAiWaiting(kind, id) {
+  const same = (job) => job && job.upworkId === id;
+  let title = null;
+  if (kind === 'asking') {
+    const state = await aiStateWhere((s) => s.local && same(s.item?.job));
+    if (state) {
+      title = state.item.job.title;
+      const left = await clearAiState(state);
+      if (!Object.keys(left || {}).length) await chrome.alarms.clear(AI_ALARM);
+      if (state.windowId) chrome.windows.remove(state.windowId).catch(() => undefined);
+      void takeNextTask();
+    }
+  } else if (kind === 'ai') {
+    title = await withPreSave(async (list) => {
+      const hit = list.find((w) => same(w.job));
+      return hit ? { list: list.filter((w) => w !== hit), result: hit.job.title } : { list: null, result: null };
+    });
+  } else if (kind === 'api') {
+    const { apiRuns = [] } = await session.get({ apiRuns: [] });
+    const hit = apiRuns.find((r) => same(r.job));
+    if (hit) {
+      title = hit.job.title;
+      await session.set({ apiRuns: apiRuns.filter((r) => r !== hit) });
+    }
+  }
+  if (title === null) return false;
+  await log('info', `Removed from the waiting list, not saved: ${title}`);
+  return true;
+}
+
+/** The waiting job to romva, once, with what its AI said (`quickFind`; null: nothing, romva searches after the save); a toast in the tab it was saved from. */
+async function saveWaiting(item, quickFind) {
+  // A watch's job the quick find found nothing about is skipped: not sent to romva (it stays seen,
+  // so the watch does not open it again). Saved by hand, it is saved all the same; an AI that did
+  // not answer (signed out, a check, no window) is no finding: the job is saved, as before.
+  if (item.source === 'watch' && quickFind?.answer !== undefined && foundNothing(quickFind.answer, item.job)) {
+    await log('info', `Skipped: ${aiName(quickFind.site)} found nothing about the client (only city/country at most) · ${item.job.title}`, { url: item.job.url });
+    return;
+  }
+  try {
+    const saved = await sendJob(item.job, item.source, quickFind);
+    if (item.tabId) {
+      const how = quickFind?.answer ? ` with ${aiName(quickFind.site)}'s find` : '';
+      await toast(item.tabId, `${saved.created ? 'Saved to romva' : 'Updated on romva'}${how}: ${item.job.title}`);
+    }
+  } catch (error) {
+    await log('error', `Could not save ${item.job.title}: ${error.message}`, { url: item.job.url });
+    if (item.tabId) await toast(item.tabId, `Could not save: ${error.message}`, true);
+  }
+}
+
+/** Every waiting job (or those waiting longer than `olderThan` ms; only for `sites` when given), saved at once with `why`. */
+async function flushPreSaves(why, olderThan = 0, sites = null) {
+  const now = Date.now();
+  const gone = await withPreSave(async (list) => {
+    const out = list.filter((w) => now - (w.at || 0) >= olderThan && (!sites || sites.includes(w.ask.site)));
+    return out.length ? { list: list.filter((w) => !out.includes(w)), result: out } : { list: null, result: [] };
+  });
+  for (const item of gone) await saveWaiting(item, { site: item.ask.site, failed: why });
+}
+
+/** The AI's answer has the people list asked for (romva checks it fully). */
+function looksLikePeople(answer) {
+  const text = String(answer || '');
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start < 0 || end <= start) return false;
+  try {
+    return Array.isArray(JSON.parse(text.slice(start, end + 1)).people);
+  } catch {
+    return /"people"\s*:\s*\[/.test(text);
+  }
+}
+
+/** The first waiting job: its AI in a window that does not take the focus. */
+async function startPreSave(item) {
+  const site = item.ask.site;
+  const made = await chrome.windows.create({ url: aiChatUrl(site), type: 'popup', width: 520, height: 720, left: windowLeft(site), top: 40, focused: false });
+  const tabId = made.tabs?.[0]?.id;
+  if (!tabId) throw new Error('betaU could not open a window.');
+  const level = item.ask.level === 'deep' ? 'deep' : 'light';
+  const state = { taskId: `job:${item.job.upworkId}`, local: true, item, site, kind: 'linkedin', level, choice: item.ask.choice ?? null, auto: true, attempt: 1, windowId: made.id, tabId, startedAt: Date.now() };
+  await setAiState(state);
+  await chrome.alarms.create(AI_ALARM, { periodInMinutes: 1 });
+  await log('ai', `Asking ${aiName(site)} before saving${level === 'light' ? ' (light model)' : ''}: ${item.job.title}`, { url: item.job.url });
+  askInTab(tabId, askTask(state, item.ask.question)).catch((error) =>
+    finishAiTask({ taskId: state.taskId, error: `Could not work in the ${aiName(site)} window: ${error.message}` }),
+  );
+}
+
+/** A waiting job's answer: not the JSON asked for, asked once more in a new chat; then the job is saved. */
+async function finishPreSave(state, { answer, error, unavailable }) {
+  if (answer !== undefined && !looksLikePeople(answer) && state.attempt < 2) {
+    await log('ai', `${aiName(state.site)}: the answer was not the JSON asked for. Asking once more.`);
+    const next = { ...state, attempt: 2 };
+    await setAiState(next);
+    await chrome.tabs.update(state.tabId, { url: aiChatUrl(state.site) });
+    askInTab(state.tabId, askTask(next, state.item.ask.retry || state.item.ask.question)).catch((e) =>
+      finishAiTask({ taskId: state.taskId, error: `Could not work in the ${aiName(state.site)} window: ${e.message}` }),
+    );
+    return;
+  }
+  if (answer === undefined) {
+    // Signed out, or a "verify you are human" check: the window stays open to sign in there,
+    // quick finds wait 30 minutes, and the jobs waiting are saved now without it.
+    if (unavailable) await pauseAi(state.site, PAUSE_MS);
+    await endAiTask(state, error || 'The AI did not answer.', { keepWindow: unavailable });
+    if (unavailable) await flushPreSaves(`${aiName(state.site)} could not be used (signed out, or a check). Not asked.`, 0, [state.site]);
+  } else {
+    await pauseAi(state.site, 0);
+    await endAiTask(state, null, { answer });
+  }
+  void takeNextTask();
 }
 
 /** The tab's answer (or why there is none), to romva. Not the JSON asked for: asked once more, in a new chat. */
 async function finishAiTask({ taskId, answer, error, unavailable = false }) {
-  const state = await aiState();
-  if (!state || state.taskId !== taskId) return;
+  const state = await aiStateWhere((s) => s.taskId === taskId);
+  if (!state) return;
+  if (state.local) return finishPreSave(state, { answer, error, unavailable });
   if (answer === undefined) {
     // Signed out, or a "verify you are human" check: the window stays open to sign in there,
-    // and quick finds wait 30 minutes (romva sends the Telegram alert once).
+    // and that AI's quick finds wait 30 minutes (romva sends the Telegram alert once).
     if (unavailable) {
-      await session.set({ aiPausedUntil: Date.now() + PAUSE_MS });
+      await pauseAi(state.site, PAUSE_MS);
       if (state.auto) await log('ai', `Quick finds wait 30 minutes: ${aiName(state.site)} could not be used.`);
     }
     await endAiTask(state, error || 'The AI did not answer.', { keepWindow: unavailable });
@@ -189,7 +538,7 @@ async function finishAiTask({ taskId, answer, error, unavailable = false }) {
       return;
     }
     await log('ai', `${aiName(state.site)} answered: ${result && result.status === 'found' ? 'found' : result && result.status === 'not_found' ? 'nothing found' : 'done'}.`);
-    await session.set({ aiPausedUntil: 0 });
+    await pauseAi(state.site, 0);
   } catch (e) {
     await log('error', `Could not hand ${aiName(state.site)}'s answer to romva: ${e.message}`);
   }
@@ -208,13 +557,37 @@ async function takeNextTask() {
   taking = true;
   try {
     if (!(await signedIn())) return;
-    const now = await aiState();
-    if (now && Date.now() - now.startedAt < AI_LIMIT_MS) return;
-    const { aiPausedUntil = 0 } = await session.get({ aiPausedUntil: 0 });
-    if (Date.now() < aiPausedUntil) return;
-    const next = await api('/api/upwork/ai-tasks/next').catch(() => null);
-    if (!next || !next.task) return;
-    await startAiTask(next.task.id, { auto: Boolean(next.task.auto) }).catch((error) => log('error', `Quick find: ${error.message}`));
+    // A search past its time ends (its AI is free again).
+    for (const state of Object.values(await aiStates())) {
+      if (!isLive(state)) await endAiTask(state, `${aiName(state.site)} did not answer in ${limitOf(state) / 60_000} minutes.`);
+    }
+    const paused = await pausedSites();
+    if (paused.length) await flushPreSaves('The quick-find AI could not be used (signed out, or a check). Not asked.', 0, paused);
+    // One that waited 30 minutes is saved without its AI.
+    await flushPreSaves('Waited 30 minutes for the AI. Not asked.', PRESAVE_WAIT_MS);
+    const busy = new Set([...Object.keys(await aiStates()), ...paused]);
+    // Jobs waiting to be saved go first: the first one of each AI that is free.
+    for (;;) {
+      const waiting = await withPreSave(async (list) => {
+        const at = list.findIndex((w) => !busy.has(w.ask.site));
+        return at < 0 ? { list: null, result: null } : { list: list.filter((_, i) => i !== at), result: list[at] };
+      });
+      if (!waiting) break;
+      busy.add(waiting.ask.site);
+      await startPreSave(waiting).catch(async (error) => {
+        await log('error', `Could not open the AI's window: ${error.message}`);
+        await saveWaiting(waiting, { site: waiting.ask.site, failed: `betaU could not open ${aiName(waiting.ask.site)}'s window.` });
+      });
+    }
+    // Then romva's own queue, for the AIs still free.
+    for (let n = 0; n < Object.keys(AI_NAMES).length; n += 1) {
+      const skip = [...busy].join(',');
+      const next = await api(`/api/upwork/ai-tasks/next${skip ? `?busy=${encodeURIComponent(skip)}` : ''}`).catch(() => null);
+      // (An older romva gives the oldest search whatever its AI: it waits for the next look.)
+      if (!next || !next.task || busy.has(next.task.site)) break;
+      busy.add(next.task.site);
+      await startAiTask(next.task.id, { auto: Boolean(next.task.auto), site: next.task.site }).catch((error) => log('error', `Quick find: ${error.message}`));
+    }
   } finally {
     taking = false;
   }
@@ -262,15 +635,24 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
     return;
   }
   if (alarm.name !== AI_ALARM) return;
-  const state = await aiState();
-  if (!state) {
+  const states = Object.values(await aiStates());
+  if (!states.length) {
     await chrome.alarms.clear(AI_ALARM);
     return;
   }
-  if (Date.now() - state.startedAt > AI_LIMIT_MS) await endAiTask(state, `${aiName(state.site)} did not answer in 10 minutes.`);
+  let ended = false;
+  for (const state of states) {
+    if (isLive(state)) continue;
+    await endAiTask(state, `${aiName(state.site)} did not answer in ${limitOf(state) / 60_000} minutes.`);
+    ended = true;
+  }
+  if (ended) void takeNextTask();
 });
 
 chrome.windows.onRemoved.addListener(async (windowId) => {
-  const state = await aiState();
-  if (state && state.windowId === windowId) await endAiTask(state, `The ${aiName(state.site)} window was closed.`, { keepWindow: true });
+  const state = await aiStateWhere((s) => s.windowId === windowId);
+  if (state) {
+    await endAiTask(state, `The ${aiName(state.site)} window was closed.`, { keepWindow: true });
+    void takeNextTask();
+  }
 });

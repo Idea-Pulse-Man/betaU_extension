@@ -122,3 +122,115 @@ test('normalize, summary and the Upwork search', () => {
   assert.equal(url.searchParams.get('proposals'), '0-4,5-9');
   assert.equal(url.searchParams.get('sort'), 'recency');
 });
+
+// ------------------------------------------------------------------ 1.6.0: the sidebar's new options
+
+test('keywords: where to search, exclude switch, advanced query', () => {
+  assert.ok(ok({ include: 'react', includeIn: ['title'] }));
+  assert.ok(!ok({ include: 'node.js', includeIn: ['title'] }));
+  assert.ok(ok({ include: 'node.js', includeIn: ['description'] }));
+  // Before 1.6.0 words to exclude had no switch: still on.
+  assert.ok(!ok({ exclude: 'react' }));
+  assert.ok(ok({ exclude: 'react', excludeOn: false }));
+  assert.ok(ok({ exclude: 'react', excludeOn: true, excludeIn: ['description'] }));
+  assert.ok(ok({ advanced: true, query: '(react OR vue) AND NOT wordpress' }));
+  assert.ok(!ok({ advanced: true, query: 'react AND NOT node.js' }));
+  assert.ok(ok({ advanced: true, query: '"javascript app"' }));
+  assert.ok(ok({ advanced: true, query: 'java*' }));
+  assert.ok(!ok({ advanced: true, query: 'python' }));
+  assert.ok(ok({ advanced: true, query: 'react python' }) === false);
+  // A bad query is not used.
+  assert.ok(F.queryError('(react OR'));
+  assert.equal(F.queryError('(react OR vue'), 'A bracket is not closed.');
+  assert.ok(F.queryError('"react'));
+  assert.ok(F.queryError('react AND'));
+  assert.equal(F.queryError('react OR vue'), null);
+  assert.ok(ok({ advanced: true, query: '(python' }));
+  // The words are not used while the query is on.
+  assert.ok(ok({ advanced: true, include: 'python' }));
+});
+
+test('job terms: max rate, lower value, placeholders, Connects', () => {
+  assert.ok(!ok({ maxHourly: 30 }));
+  assert.ok(ok({ maxHourly: 30, lowerRange: true }));
+  assert.ok(!ok({ minHourly: 30, lowerRange: true }));
+  const placeholder = { payType: 'fixed', fixedBudget: 5, hourlyMin: null, hourlyMax: null };
+  assert.ok(!ok({ minFixed: 100 }, placeholder));
+  assert.ok(ok({ minFixed: 100, placeholder: false }, placeholder));
+  assert.ok(!ok({ placeholder: false, noPay: false }, placeholder));
+  assert.ok(ok({ minConnects: 10, maxConnects: 16 }));
+  assert.ok(!ok({ minConnects: 17 }));
+});
+
+test('client rank, average rate paid, registration date', () => {
+  assert.deepEqual(F.clientScore(JOB), { score: 75, rank: 'good' });
+  assert.deepEqual(F.clientScore({ title: 'x' }), { score: null, rank: null });
+  assert.equal(F.clientScore({ clientPaymentVerified: false, clientSpent: 0, clientHires: 0 }).rank, 'risky');
+  assert.ok(ok({ ranks: ['good', 'excellent'] }));
+  assert.ok(!ok({ ranks: ['excellent'] }));
+  // Not on a card: too little to rank.
+  assert.ok(F.check({ title: 'T', clientPaymentVerified: false }, { ranks: ['excellent'] }, { card: true }) === null);
+  assert.ok(ok({ minAvgHourly: 20 }, { clientAvgHourly: 25 }));
+  assert.ok(!ok({ minAvgHourly: 30 }, { clientAvgHourly: 25 }));
+  assert.ok(ok({ minAvgHourly: 30 }));
+  const since = { clientMemberSince: 'Mar 2020' };
+  assert.ok(ok({ memberMode: 'more', memberMonths: 12 }, since));
+  assert.ok(!ok({ memberMode: 'less', memberMonths: 12 }, since));
+  assert.ok(ok({ memberMode: 'dates', memberFrom: '2020-01-01', memberTo: '2020-12-31' }, since));
+  assert.ok(!ok({ memberMode: 'dates', memberFrom: '2021-01-01' }, since));
+});
+
+test('freelancer location: U.S./U.K. only, location qualifications', () => {
+  assert.ok(!ok({ usJobs: 'exclude' }));
+  assert.ok(ok({ usJobs: 'only' }));
+  assert.ok(!ok({ usJobs: 'only' }, { locationLimit: 'Worldwide' }));
+  assert.ok(ok({ ukJobs: 'exclude' }));
+  assert.ok(!ok({ ukJobs: 'only' }));
+  assert.ok(ok({ prefLocations: 'United States, Canada' }));
+  assert.ok(!ok({ prefLocations: 'Canada' }));
+  assert.ok(!ok({ avoidLocations: 'USA' }));
+  assert.ok(ok({ prefLocations: 'Canada' }, { locationLimit: 'Worldwide' }));
+  assert.ok(!ok({ noLocation: false }, { locationLimit: 'Worldwide' }));
+  assert.ok(ok({ noLocation: false }));
+});
+
+test('qualifications, featured, questions, attachments, categories, description length', () => {
+  const read = { qualificationsRead: true, talent: 'independent', english: 'fluent', jss: 90, languages: ['Spanish'], questions: 2, attachments: 0, featured: false };
+  const withX = (x) => ({ extras: { ...read, ...x } });
+  assert.ok(ok({ talent: ['independent'] }, withX({})));
+  assert.ok(!ok({ talent: ['agency'] }, withX({})));
+  assert.ok(ok({ talent: ['none'] }, withX({ talent: undefined })));
+  assert.ok(!ok({ english: ['native'] }, withX({})));
+  assert.ok(ok({ jss: '80' }, withX({})));
+  assert.ok(!ok({ jss: 'no90' }, withX({})));
+  assert.ok(ok({ jss: 'no90' }, withX({ jss: 80 })));
+  assert.ok(!ok({ jss: '90' }, withX({ jss: undefined })));
+  assert.ok(!ok({ avoidLanguages: 'spanish' }, withX({})));
+  assert.ok(!ok({ prefLanguages: 'French' }, withX({})));
+  // Not read (a card): never ruled out by them.
+  assert.ok(ok({ talent: ['agency'], english: ['native'], jss: '90' }));
+  assert.ok(!ok({ questions: 'without' }, withX({})));
+  assert.ok(ok({ questions: 'with' }, withX({})));
+  assert.ok(!ok({ attachments: 'only' }, withX({})));
+  assert.ok(ok({ attachments: 'hide' }, withX({})));
+  assert.ok(!ok({ featured: 'only' }, withX({})));
+  assert.ok(!ok({ featured: 'hide' }, { featured: true }));
+  assert.ok(F.check({ title: 'T' }, { featured: 'only' }, { card: true }) === null);
+  assert.ok(ok({ categories: 'Web Development' }, { category: 'Web Development' }));
+  assert.ok(!ok({ categories: 'Mobile Development' }, { category: 'Web Development' }));
+  assert.ok(!ok({ notCategories: 'web development' }, { category: 'Web Development' }));
+  assert.ok(ok({ minDesc: 10, maxDesc: 100 }));
+  assert.ok(!ok({ minDesc: 100 }));
+});
+
+test('counts and summary follow what is shown', () => {
+  const keywords = F.SECTIONS.find((s) => s.id === 'keywords');
+  assert.equal(F.countIn(keywords, { advanced: true }), 0);
+  assert.equal(F.countIn(keywords, { advanced: true, query: 'react', include: 'vue' }), 1);
+  assert.equal(F.countIn(keywords, { exclude: 'php' }), 1);
+  const location = F.SECTIONS.find((s) => s.id === 'location');
+  assert.equal(F.countIn(location, {}), 0);
+  assert.equal(F.countIn(location, { usJobs: 'only' }), 1);
+  assert.deepEqual(F.summary({ ranks: ['good', 'excellent'], usJobs: 'exclude', jss: 'no90' }), ['client good / excellent', 'U.S.-only jobs: exclude', 'no JSS 90%+ jobs']);
+  assert.equal(new URL(F.searchUrl({ advanced: true, query: 'react AND NOT php' })).searchParams.get('q'), 'react AND NOT php');
+});

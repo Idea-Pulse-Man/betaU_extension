@@ -36,11 +36,94 @@
     return { kind: 'other' };
   }
 
+  // ---------------------------------------------------------------- Cloudflare's check
+
+  /** Cloudflare's "Just a moment…" / "Verify you are human" page in place of Upwork's. */
+  function cloudflare() {
+    if (/^just a moment/i.test(document.title)) return true;
+    if (document.querySelector('#challenge-form, #challenge-running, #challenge-stage, #cf-challenge-running')) return true;
+    const head = (document.body?.innerText || '').slice(0, 1500);
+    return (
+      /verify you are (a )?human|checking (if the site connection is secure|your browser)|performing security verification|needs to review the security of your connection/i.test(head) &&
+      !document.querySelector('[data-test="job-title"], [data-test="JobTile"], [data-test="job-tile-list"]')
+    );
+  }
+
+  // It usually passes by itself in a few seconds. betaU waits for it: after 15 s the tab comes to
+  // the front (click its box), and once it passes the watch goes on to the next step by itself.
+  const CLOUDFLARE_STUCK_MS = 15_000;
+  let cloudflareAt = 0;
+  let cloudflareStuck = false;
+
+  function followCloudflare() {
+    const kind = view().kind;
+    if (cloudflare()) {
+      if (!cloudflareAt) {
+        cloudflareAt = Date.now();
+        talk({ type: 'betaU:cloudflare', kind }).catch(() => undefined);
+      } else if (!cloudflareStuck && Date.now() - cloudflareAt > CLOUDFLARE_STUCK_MS) {
+        cloudflareStuck = true;
+        talk({ type: 'betaU:cloudflare', kind, stuck: true }).catch(() => undefined);
+      }
+      return;
+    }
+    if (!cloudflareAt) return;
+    // Passed without a new page load: the page is read again as if it had just opened.
+    cloudflareAt = 0;
+    cloudflareStuck = false;
+    talk({ type: 'betaU:cloudflare', kind, passed: true }).catch(() => undefined);
+    lastHref = '';
+    readySent = '';
+  }
+
   // ---------------------------------------------------------------- one job
 
+  const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const PANEL_SELECTOR = '[data-test="job-details-viewer"], [data-test="JobDetailsSlider"], .air3-slider-content, [role="dialog"], aside';
+  // A card of the list (not an <article>: a preview may draw its job in one).
+  const LIST_CARD = '[data-test="JobTile"], [data-test="job-tile-list"], [data-test="JobTileFeed"]';
+
+  /**
+   * The open preview of a job on a search or Find Work page (1.7.0): the panel that has "About the
+   * client", the one with this title when there is a title. Upwork may keep the panel it is closing
+   * a moment longer (or, in a hidden tab, until the tab is shown), so the title picks the right one.
+   * Its known boxes first, else the box around the title that holds "About the client" but no card
+   * of the list. null: no preview is open.
+   */
+  function panelRoot(title) {
+    const want = norm(title).slice(0, 60);
+    const matches = (el) => !want || norm(text(el)).includes(want);
+    const known = [...document.querySelectorAll(PANEL_SELECTOR)].filter((el) => /About the client/i.test(text(el)) && !el.querySelector(LIST_CARD));
+    const hit = known.filter(matches);
+    if (hit.length) return hit[hit.length - 1];
+    if (!want) return known.length ? known[known.length - 1] : null;
+    for (const heading of document.querySelectorAll('h1, h2, h3, h4, [data-test="job-title"]')) {
+      if (norm(text(heading)).slice(0, 60) !== want || heading.closest(LIST_CARD)) continue;
+      for (let box = heading.parentElement, i = 0; box && box !== document.body && i < 15; box = box.parentElement, i += 1) {
+        if (box.querySelector(LIST_CARD)) break;
+        if (/About the client/i.test(text(box))) return box;
+      }
+    }
+    return null;
+  }
+
+  /** The job id a preview shows: its address, else its own link ("Open job in a new window"). */
+  function idIn(root) {
+    const own = P.jobIdFrom(location.pathname + location.search);
+    if (own) return own;
+    for (const a of root.querySelectorAll('a[href]')) {
+      if (!/new window|open job/i.test(`${text(a)} ${a.getAttribute('aria-label') || ''} ${a.title || ''}`)) continue;
+      const id = P.jobIdFrom(a.getAttribute('href'));
+      if (id) return id;
+    }
+    return null;
+  }
+
   /** The element that holds the job: the details panel on a list page, else the page. */
-  function jobRoot(panel) {
+  function jobRoot(panel, title) {
     if (panel) {
+      const found = panelRoot(title);
+      if (found) return found;
       const candidates = [
         ...document.querySelectorAll('[data-test="job-details-viewer"], [data-test="JobDetailsSlider"], .air3-slider-content, [role="dialog"], aside'),
       ].filter((el) => /About the client|Activity on this job|Proposals/i.test(text(el)));
@@ -98,26 +181,123 @@
     };
   }
 
-  function read() {
+  /**
+   * The job on this tab. `hint` ({ id, title }, a watch's preview, 1.7.0): the preview with that
+   * title, also when Upwork did not put the job in the address.
+   */
+  function jobView(hint = {}) {
     const v = view();
+    if (v.kind === 'list' && hint.title) {
+      const root = panelRoot(hint.title);
+      if (root) return { kind: 'job', id: idIn(root) || hint.id || null, panel: true, root };
+    }
+    return v;
+  }
+
+  function read(hint = {}) {
+    const v = jobView(hint);
     if (v.kind !== 'job') return { upworkId: null };
-    const root = jobRoot(v.panel);
-    const visible = P.fromText(text(root));
+    const root = v.root || jobRoot(v.panel, hint.title);
+    const own = text(root);
+    const visible = P.fromText(own);
     // The client's reviews can be drawn outside the job's own part of a full page.
+    const body = v.panel ? '' : text(document.body);
     if (!visible.clientName && !v.panel) {
-      const names = P.namesFromHistory(text(document.body));
+      const names = P.namesFromHistory(body);
       visible.clientName = names[0] || null;
       if (names.length) visible.clientNames = names;
     }
-    return { upworkId: v.id, panel: v.panel, dom: readDom(root, v.panel), text: visible };
+    // For the quick find's question only (never kept): the client's box and their reviews, as shown.
+    const context = {
+      about: P.aboutClient(own) || P.aboutClient(body),
+      reviews: P.clientHistory(own) || P.clientHistory(body),
+    };
+    // For betaU's filters only (never sent): qualifications, screening questions, attachments, featured.
+    return { upworkId: v.id, panel: v.panel, dom: readDom(root, v.panel), text: visible, context, extras: P.extras(own) };
   }
 
   /** Opens every review of the client ("View more"), so the next read has them all. */
-  async function openReviews() {
-    const v = view();
+  async function openReviews(hint = {}) {
+    const v = jobView(hint);
     if (v.kind !== 'job') return { pressed: 0, left: false };
-    return globalThis.BetaUReviews.openAll(v.panel ? jobRoot(true) : document.body);
+    const scope = v.root || (v.panel ? jobRoot(true, hint.title) : document.body);
+    return globalThis.BetaUReviews.openAll(scope, { sleep: pause });
   }
+
+  /**
+   * Waits. In a hidden tab (the watched page is usually behind other tabs) Chrome slows the
+   * page's own timers down to about once a minute after a while, so betaU's background keeps the
+   * time there.
+   */
+  function pause(ms) {
+    if (!document.hidden) return new Promise((done) => setTimeout(done, ms));
+    return talk({ type: 'betaU:pause', ms }).then(
+      () => undefined,
+      () => new Promise((done) => setTimeout(done, ms)),
+    );
+  }
+
+  // ---------------------------------------------------------------- a watch's preview (1.7.0)
+
+  /** Clicks the job's card on the watched page, as a person would: Upwork opens its preview. */
+  function openPreview(id) {
+    if (view().kind !== 'list') return { ok: false, why: 'the watched tab is not on its search page' };
+    const links = [...document.querySelectorAll('a[href]')].filter((a) => !inPanel(a) && P.jobIdFrom(a.getAttribute('href')) === id);
+    if (!links.length) return { ok: false, why: 'its card is not on the watched page any more' };
+    const link = links.find((a) => text(a)) || links[0];
+    link.click();
+    return { ok: true };
+  }
+
+  /** What the background waits for: is this job's preview (or, when the click opened it, its own page) drawn? */
+  function previewState(id, title) {
+    const v = view();
+    const fullPage = v.kind === 'job' && !v.panel;
+    const root = fullPage ? jobRoot(false) : panelRoot(title);
+    const body = root ? text(root) : '';
+    const titleOk = !title || norm(body).includes(norm(title).slice(0, 60));
+    const hasTitle = !fullPage || Boolean(firstText(root, ['h1', 'h4', '[data-test="job-title"]']));
+    const drawn = Boolean(root) && hasTitle && titleOk && /About the client/i.test(body);
+    return {
+      kind: v.kind,
+      urlId: v.id || null,
+      fullPage,
+      drawn,
+      // The client's reviews (where their name is) are drawn after the rest.
+      reviews: /recent history/i.test(fullPage ? text(document.body) : body),
+      anyPanel: Boolean(panelRoot('')),
+      cloudflare: cloudflare(),
+    };
+  }
+
+  /**
+   * Closes the open preview: its own back/close button, else Escape. `how`: 'button' or 'escape',
+   * so the background can try the other when the first did nothing.
+   */
+  function closePreview(how) {
+    const root = panelRoot('');
+    if (how !== 'escape' && root) {
+      const scope = root.closest('[role="dialog"], .air3-slider, [data-test="JobDetailsSlider"]') || root.parentElement || root;
+      const button = [...scope.querySelectorAll('button, [role="button"], a')].find((el) => {
+        const href = el.tagName === 'A' ? el.getAttribute('href') || '' : '';
+        if (href && !href.startsWith('#')) return false;
+        const says = `${el.getAttribute('aria-label') || ''} ${el.getAttribute('data-test') || ''} ${el.getAttribute('data-ev-label') || ''} ${el.title || ''}`;
+        return /\b(close|back|go[ -]?back)\b/i.test(says);
+      });
+      if (button) {
+        button.click();
+        return { pressed: 'button' };
+      }
+    }
+    const key = { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true };
+    const target = document.activeElement && document.activeElement !== document.body ? document.activeElement : root || document.body;
+    target.dispatchEvent(new KeyboardEvent('keydown', key));
+    document.dispatchEvent(new KeyboardEvent('keydown', key));
+    target.dispatchEvent(new KeyboardEvent('keyup', key));
+    return { pressed: 'escape' };
+  }
+
+  const inPanel = (el) => Boolean(el.closest(PANEL_SELECTOR) && !el.closest(LIST_CARD));
 
   // ---------------------------------------------------------------- a list of jobs
 
@@ -126,6 +306,8 @@
     for (const a of document.querySelectorAll('a[href]')) {
       const href = a.getAttribute('href') || '';
       if (!/\/jobs\/|\/details\//.test(href)) continue;
+      // An open preview's own links (the client's other jobs) are not the watched list.
+      if (inPanel(a)) continue;
       const id = P.jobIdFrom(href);
       if (!id || out.has(id)) continue;
       const title = text(a).split('\n')[0].slice(0, 200);
@@ -165,13 +347,41 @@
     button.style.bottom = 'auto';
   }
 
-  async function save() {
+  /** The button's job: save this job, watch this search page, or (a watched page) stop watching it (1.8.0). */
+  let watched = false;
+  const buttonMode = (v = view()) => (watched ? 'watching' : v.kind === 'job' ? 'save' : v.kind === 'list' ? 'watch' : null);
+  const BUTTON_SAYS = {
+    save: 'Save this job to romva (Alt+Shift+S) · drag to move',
+    watch: 'Watch this page with betaU: new jobs that match your filters are saved to romva (Alt+W) · drag to move',
+    watching: 'betaU is watching this page · click to stop · drag to move',
+  };
+
+  async function press() {
     if (!button || button.disabled) return;
     if (!alive()) {
-      toast('betaU was updated. Refresh this page (F5) to save the job.', true);
+      toast('betaU was updated. Refresh this page (F5) first.', true);
       retire();
       return;
     }
+    const mode = button.dataset.mode;
+    if (mode === 'save') return save();
+    if (mode === 'watching' && !confirm('Stop watching this page with betaU?')) return;
+    button.disabled = true;
+    try {
+      const result = await talk({ type: 'betaU:watch-toggle' });
+      if (result && typeof result.watching === 'boolean') setWatched(result.watching);
+    } finally {
+      if (button) button.disabled = false;
+    }
+  }
+
+  function setWatched(on) {
+    watched = Boolean(on);
+    showButton(buttonMode());
+  }
+
+  async function save() {
+    if (!button || button.disabled) return;
     button.disabled = true;
     button.classList.add('betaU-saving');
     try {
@@ -221,22 +431,23 @@
         event.preventDefault();
         return;
       }
-      save();
+      press();
     });
   }
 
-  function showButton(show) {
-    if (!show) {
+  function showButton(mode) {
+    if (!mode) {
       button?.remove();
       button = null;
       return;
     }
-    if (button && document.body.contains(button)) return;
+    if (button && document.body.contains(button)) {
+      dress(mode);
+      return;
+    }
     button = document.createElement('button');
     button.id = 'betaU-save';
     button.type = 'button';
-    button.title = 'Save this job to romva (Alt+Shift+S) · drag to move';
-    button.setAttribute('aria-label', 'Save this job to romva');
     const icon = document.createElement('img');
     try {
       icon.src = chrome.runtime.getURL('icons/romva.png');
@@ -246,6 +457,12 @@
     icon.alt = '';
     icon.draggable = false;
     button.appendChild(icon);
+    // The watched page's mark: a small eye on the button.
+    const mark = document.createElement('span');
+    mark.className = 'betaU-mark';
+    mark.textContent = '●';
+    button.appendChild(mark);
+    dress(mode);
     makeDraggable();
     document.body.appendChild(button);
     try {
@@ -259,6 +476,14 @@
     } catch {
       // betaU was reloaded: the button stays where it is.
     }
+  }
+
+  function dress(mode) {
+    button.dataset.mode = mode;
+    button.title = BUTTON_SAYS[mode];
+    button.setAttribute('aria-label', BUTTON_SAYS[mode].split(' (')[0].split(' · ')[0]);
+    button.classList.toggle('betaU-watch', mode === 'watch');
+    button.classList.toggle('betaU-watching', mode === 'watching');
   }
 
   // A smaller window must not hide a moved button.
@@ -286,11 +511,18 @@
   function reportReady() {
     const v = view();
     if (v.kind !== 'job' || v.panel || readySent === location.href) return;
-    const started = Date.now();
+    let started = Date.now();
     let drawnAt = 0;
     const href = location.href;
     const tick = () => {
       if (location.href !== href) return;
+      // Cloudflare's check first: no reading (nor "not loaded") until it has passed.
+      if (cloudflare()) {
+        started = Date.now();
+        drawnAt = 0;
+        setTimeout(tick, 1000);
+        return;
+      }
       const root = jobRoot(false);
       const body = text(root);
       const hasTitle = Boolean(firstText(root, ['h1', 'h4', '[data-test="job-title"]']));
@@ -340,24 +572,42 @@
 
   function onPage() {
     if (!alive()) return retire();
+    followCloudflare();
     if (location.href === lastHref) return;
     lastHref = location.href;
     const v = view();
-    showButton(v.kind === 'job');
+    showButton(buttonMode(v));
     if (v.kind === 'job') reportReady();
   }
 
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (message?.type === 'betaU:read') {
-      sendResponse(read());
+      sendResponse(read(message.hint || {}));
       return false;
     }
     if (message?.type === 'betaU:reviews') {
-      openReviews().then(sendResponse, () => sendResponse(null));
+      openReviews(message.hint || {}).then(sendResponse, () => sendResponse(null));
       return true;
     }
     if (message?.type === 'betaU:cards') {
-      sendResponse(cards());
+      // Only a list: a job page's "similar jobs" are not the watched list.
+      sendResponse(view().kind === 'list' ? cards() : []);
+      return false;
+    }
+    if (message?.type === 'betaU:preview-open') {
+      sendResponse(openPreview(String(message.id || '')));
+      return false;
+    }
+    if (message?.type === 'betaU:preview-state') {
+      sendResponse(previewState(String(message.id || ''), String(message.title || '')));
+      return false;
+    }
+    if (message?.type === 'betaU:preview-close') {
+      sendResponse(closePreview(message.how));
+      return false;
+    }
+    if (message?.type === 'betaU:watching') {
+      setWatched(message.on);
       return false;
     }
     if (message?.type === 'betaU:toast') {
@@ -373,5 +623,7 @@
 
   onPage();
   pageTimer = setInterval(onPage, 1000);
+  // Is this page watched already (betaU reloaded, the page refreshed by the watch)?
+  talk({ type: 'betaU:watch-status' }).then((r) => r && r.watching && setWatched(true), () => undefined);
   observer.observe(document.body, { childList: true, subtree: true });
 })();

@@ -2,84 +2,99 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <title>betaU</title>
+    <title>betaU dashboard</title>
     <link rel="stylesheet" href="popup.css" />
   </head>
-  <body>
-    <header>
-      <img src="icons/icon32.png" alt="" width="22" height="22" />
+  <body class="dashboard">
+    <header class="topbar">
+      <img src="icons/icon32.png" alt="" width="26" height="26" />
       <strong>betaU</strong>
-      <span class="muted" id="version"></span>
+      <span class="chip" id="version"></span>
       <span class="spacer"></span>
-      <span class="muted" id="today"></span>
+      <span class="chip chip-accent" id="today" hidden></span>
+      <div class="account" id="account" hidden>
+        <div class="account-who" id="who"></div>
+        <div class="muted small" id="level"></div>
+      </div>
+      <button class="ghost small" id="signout" hidden>Sign out</button>
     </header>
 
     <!-- Signed out -->
     <section id="signin" hidden>
-      <h2>Sign in to romva</h2>
-      <p class="muted">Paste your Upwork token. An Upwork Admin makes it on romva: Upwork → Tokens.</p>
-      <form id="signin-form">
-        <label>Token <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="rmu_…" required /></label>
-        <button type="submit" id="signin-btn" class="full">Sign in</button>
-        <details>
-          <summary>Server</summary>
-          <label>romva address <input id="server" type="url" placeholder="https://romva.space" /></label>
-        </details>
-      </form>
-      <p class="error" id="signin-error" hidden></p>
+      <div class="panel">
+        <h2>Sign in to romva</h2>
+        <p class="muted">Paste your Upwork token. An Upwork Admin makes it on romva: Upwork → Tokens.</p>
+        <form id="signin-form">
+          <label>Token <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="rmu_…" required /></label>
+          <button type="submit" id="signin-btn" class="full">Sign in</button>
+          <details>
+            <summary>Server</summary>
+            <label>romva address <input id="server" type="url" placeholder="https://romva.space" /></label>
+          </details>
+        </form>
+        <p class="error" id="signin-error" hidden></p>
+      </div>
     </section>
 
-    <!-- Signed in -->
+    <!-- Signed in: the filters (left), the watched pages (middle), the activity (right) -->
     <section id="main" hidden>
-      <div class="row">
-        <div class="grow">
-          <div id="who"></div>
-          <div class="muted small" id="level"></div>
+      <div class="columns">
+        <aside class="filter-panel" id="filter-panel" aria-label="Filters"></aside>
+
+        <div class="column">
+          <section class="panel">
+            <div class="panel-head">
+              <h2>Watched pages <span class="count" id="watch-count"></span></h2>
+              <button class="ghost small" id="stop-all" hidden>Stop all</button>
+            </div>
+            <div id="watches"></div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <h2>Pick a page to watch</h2>
+            </div>
+            <p class="muted small">Open an Upwork search in Chrome and set Upwork’s own filters there (keywords, category, budget…). Then press the <b>romva button</b> on that page or <b>Alt+W</b>, or press <b>Watch</b> below. betaU’s filters on the left then check every new job.</p>
+            <ul class="pages" id="pages"></ul>
+            <div class="row wrap">
+              <button class="secondary" id="open-search">Open an Upwork search with my filters</button>
+              <span class="muted small">It opens in a new tab and is not watched yet: adjust it, then watch it.</span>
+            </div>
+          </section>
+
+          <section class="panel" id="here" hidden></section>
+
+          <section class="panel" id="waiting" hidden>
+            <div class="panel-head"><h2 id="waiting-title">Waiting jobs</h2></div>
+            <ol class="waiting-list" id="waiting-list"></ol>
+          </section>
+
+          <section class="panel" id="last" hidden></section>
+
+          <details class="panel defaults" id="defaults">
+            <summary><h2>Rules for new pages</h2><span class="muted small" id="defaults-say"></span></summary>
+            <p class="muted small">A page you start watching gets these. Each watched page has its own rules: change them on its card above.</p>
+            <div id="defaults-rules"></div>
+          </details>
+
+          <div class="footer-links">
+            <a id="open-romva" href="#" target="_blank" rel="noreferrer">Open Upwork Jobs on romva</a>
+            <button class="link" id="forget-seen">Forget the jobs this Chrome has seen</button>
+          </div>
         </div>
-        <button class="link" id="signout">Sign out</button>
+
+        <section class="column panel activity">
+          <div class="panel-head">
+            <h2>Activity</h2>
+            <button class="link" id="clear-log">Clear</button>
+          </div>
+          <ol id="log"></ol>
+        </section>
       </div>
-
-      <div class="card" id="here"></div>
-
-      <div class="card" id="watching" hidden></div>
-
-      <div class="card">
-        <div class="row">
-          <b class="grow">Filters</b>
-          <button class="link" id="edit-filters">Edit</button>
-        </div>
-        <p class="muted small" id="filters"></p>
-        <button class="secondary full" id="watch-search">Search Upwork with these and watch</button>
-      </div>
-
-      <div class="card" id="last" hidden></div>
-
-      <details class="card">
-        <summary>Watch settings</summary>
-        <label class="inline">Tabs at once
-          <select id="max-tabs">
-            <option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option>
-          </select>
-        </label>
-        <label class="inline">Reload the page every
-          <select id="reload">
-            <option value="5">5 min</option><option value="10">10 min</option><option value="15">15 min</option>
-            <option value="30">30 min</option><option value="60">60 min</option>
-          </select>
-        </label>
-        <p class="muted small">Fewer tabs and a slower reload are gentler on Upwork.</p>
-        <button class="link" id="forget-seen">Forget the jobs this Chrome has seen</button>
-      </details>
-
-      <div class="row">
-        <h3 class="grow">Activity</h3>
-        <button class="link" id="clear-log">Clear</button>
-      </div>
-      <ol id="log"></ol>
-
-      <a id="open-romva" href="#" target="_blank" rel="noreferrer">Open Upwork Jobs on romva</a>
     </section>
 
+    <script src="lib/filter.js"></script>
+    <script src="filter-panel.js"></script>
     <script src="popup.js"></script>
   </body>
 </html>
