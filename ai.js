@@ -273,8 +273,44 @@ async function waitBeforeSave(item) {
   return result;
 }
 
+/**
+ * The quick find answered but found nothing about the client (1.6.6): no name,
+ * no company, no website, no company LinkedIn/email/phone, nobody under
+ * "people"; only a city or country at most, or no JSON at all. A name or
+ * company betaU read on the page itself counts as found.
+ */
+function foundNothing(answer, job) {
+  if (job.clientName || job.clientCompany || (job.clientNames && job.clientNames.length)) return false;
+  const text = String(answer || '');
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  let a;
+  try {
+    a = JSON.parse(text.slice(start, end + 1));
+  } catch {
+    return true;
+  }
+  if (!a || typeof a !== 'object') return true;
+  const real = (v) => {
+    const s = String((v && typeof v === 'object' ? v.value : v) ?? '').trim();
+    return s !== '' && !/^(unknown|not (known|found|available)|n\/?a|none|null|-+|\?)$/i.test(s);
+  };
+  const company = a.company && typeof a.company === 'object' ? a.company : {};
+  const any = [a.client_name, a.poster_name, company.name, company.website, company.linkedin, company.email, company.phone].some(real);
+  const more = [company.more_emails, company.more_phones].some((list) => Array.isArray(list) && list.some(real));
+  const people = Array.isArray(a.people) && a.people.some((p) => p && typeof p === 'object' && real(p.name));
+  return !any && !more && !people;
+}
+
 /** The waiting job to romva, once, with what its AI said (`quickFind`); a toast in the tab it was saved from. */
 async function saveWaiting(item, quickFind) {
+  // A watch's job the quick find found nothing about is skipped: not sent to romva (it stays seen,
+  // so the watch does not open it again). Saved by hand, it is saved all the same; an AI that did
+  // not answer (signed out, a check, no window) is no finding: the job is saved, as before.
+  if (item.source === 'watch' && quickFind.answer !== undefined && foundNothing(quickFind.answer, item.job)) {
+    await log('info', `Skipped: ${aiName(quickFind.site)} found nothing about the client (only city/country at most) · ${item.job.title}`, { url: item.job.url });
+    return;
+  }
   try {
     const saved = await sendJob(item.job, item.source, quickFind);
     if (item.tabId) {

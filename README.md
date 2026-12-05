@@ -131,6 +131,13 @@ has 5 minutes per job. A signed-out AI, a full list or a long wait: the job is s
 (`quickFind: { site, failed }`), shown on romva as the quick find's failure. A watch closes each job's tab when it is
 read; its job is saved when its AI answers. A search you start on romva goes first; the waiting job goes back in line.
 
+**Nothing found, skipped (1.6.6).** A watch's job is **not sent to romva** when the quick find answered but found nothing
+about the client: no name, poster, company, website, company LinkedIn / email / phone, and nobody under "people" (a city or
+country alone does not count), or no JSON at all. The log says "Skipped: … found nothing about the client"; the job stays
+seen, so the watch does not open it again. A client name or company betaU read on the page itself counts as found. A job
+you save by hand is always saved. An AI that did not answer (signed out, a check, no window, a full list) is not a finding:
+the job is saved with the reason, as before.
+
 ### The quick find romva queues (1.4.0, older betaU)
 
 For a job saved without the question above (an older betaU), after each save romva finds the job poster and the company's CEO or founders without AI, then
