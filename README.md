@@ -151,7 +151,7 @@ romva searches after the save. More than 6 minutes, or an older romva: saved wit
 For a job saved without the question above (an older betaU), after each save romva finds the job poster and the company's CEO or founders without AI, then
 asks your quick-find AI (Gemini unless you chose another on My profile, or Off) at the **light** level. With that AI's key
 romva asks it itself; without one, the search waits for betaU. betaU takes it a few seconds after the save, and every
-minute (`GET /api/upwork/ai-tasks/next`), in a window that does not take the focus, with a light model: ChatGPT GPT-6 at
+minute (`GET /api/upwork/ai-tasks/next`), in a window that does not take the focus, with a light model: ChatGPT GPT-6.2 Sol at
 low effort, Claude and DeepSeek without deep thinking; Gemini and Grok with their own default. A search you start on romva
 is deep (thinking on, high effort) and goes first: a quick find running then is stopped. When an AI is signed out (or wants
 a "verify you are human" check), quick finds wait 30 minutes; romva sends the Telegram alert once. A quick find not taken

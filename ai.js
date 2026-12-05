@@ -141,7 +141,7 @@ function modelChoice(site, level) {
   const deep = level !== 'light';
   switch (site) {
     case 'chatgpt':
-      return { model: 'GPT-6', effort: deep ? 'high' : 'low' };
+      return { model: 'GPT-6.2 Sol', effort: deep ? 'high' : 'low' };
     case 'claude':
       return { thinking: deep };
     case 'deepseek':
