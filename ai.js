@@ -302,19 +302,97 @@ function foundNothing(answer, job) {
   return !any && !more && !people;
 }
 
-/** The waiting job to romva, once, with what its AI said (`quickFind`); a toast in the tab it was saved from. */
+/*
+ * The quick find with the user's API key (1.6.7): romva asks the AI before the
+ * save (POST /api/upwork/quick-find/run) and betaU asks for the answer every few
+ * seconds (an extension worker's request may not wait 30 s), then saves the job
+ * once with it, or skips a watch's job it found nothing about (saveWaiting), as
+ * with the window. storage.session `apiRuns`: [{ runId, site, job, source, tabId, at }];
+ * a restarted worker goes on with them (the alarm, and the start below).
+ */
+const API_RUN_ALARM = 'betaU-api-runs';
+const API_RUN_POLL_MS = 3000;
+/** romva's search may take 3 minutes; after this the job is saved without it. */
+const API_RUN_MAX_MS = 6 * 60_000;
+
+/** Starts romva's search with the key for a job betaU read: { site } (saved when it answers), or null: save at once. */
+async function startApiRun(job, source, tabId) {
+  let run;
+  try {
+    run = (await api('/api/upwork/quick-find/run', { method: 'POST', body: { job: forRomva(job) } }))?.run;
+  } catch {
+    // An older romva (no such route), or unreachable for a moment: saved at once, romva searches after the save.
+    return null;
+  }
+  if (!run?.id) return null;
+  const { apiRuns = [] } = await session.get({ apiRuns: [] });
+  await session.set({ apiRuns: [...apiRuns, { runId: run.id, site: run.site, job, source, tabId: source === 'page' ? tabId : null, at: Date.now() }] });
+  await chrome.alarms.create(API_RUN_ALARM, { periodInMinutes: 1 });
+  await log('ai', `Read: ${job.title}. Asking ${aiName(run.site)} with your API key on romva, then saving.`, { url: job.url });
+  scheduleApiRuns();
+  return { site: run.site };
+}
+
+let apiRunTimer = null;
+function scheduleApiRuns() {
+  if (apiRunTimer) return;
+  apiRunTimer = setTimeout(() => {
+    apiRunTimer = null;
+    void pollApiRuns();
+  }, API_RUN_POLL_MS);
+}
+
+let apiRunsBusy = false;
+/** Each run waiting: still searching (asked again soon), or its job saved / skipped now. */
+async function pollApiRuns() {
+  if (apiRunsBusy) return;
+  apiRunsBusy = true;
+  try {
+    const { apiRuns = [] } = await session.get({ apiRuns: [] });
+    for (const item of apiRuns) {
+      let quickFind;
+      try {
+        const run = await api(`/api/upwork/quick-find/run/${item.runId}`);
+        if (run?.status === 'done') quickFind = { site: item.site, via: 'api', ...(typeof run.answer === 'string' ? { answer: run.answer } : { failed: run.failed || 'The search failed.' }) };
+        else if (Date.now() - item.at > API_RUN_MAX_MS) quickFind = { site: item.site, via: 'api', failed: 'romva’s search with the API key took too long.' };
+        else continue;
+      } catch (error) {
+        // romva restarted (the search is gone): saved without it, and romva searches after the save.
+        if (error.status === 404) quickFind = null;
+        else if (Date.now() - item.at > API_RUN_MAX_MS) quickFind = { site: item.site, via: 'api', failed: `romva could not be reached: ${error.message}` };
+        else continue;
+      }
+      const { apiRuns: now = [] } = await session.get({ apiRuns: [] });
+      await session.set({ apiRuns: now.filter((r) => r.runId !== item.runId) });
+      await saveWaiting(item, quickFind);
+    }
+  } finally {
+    apiRunsBusy = false;
+  }
+  const { apiRuns: left = [] } = await session.get({ apiRuns: [] });
+  if (left.length) scheduleApiRuns();
+  else await chrome.alarms.clear(API_RUN_ALARM);
+}
+
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === API_RUN_ALARM) void pollApiRuns();
+});
+// A worker started again (Chrome stops an idle one): the runs it left go on.
+void pollApiRuns();
+
+/** The waiting job to romva, once, with what its AI said (`quickFind`; null: nothing, romva searches after the save); a toast in the tab it was saved from. */
 async function saveWaiting(item, quickFind) {
   // A watch's job the quick find found nothing about is skipped: not sent to romva (it stays seen,
   // so the watch does not open it again). Saved by hand, it is saved all the same; an AI that did
   // not answer (signed out, a check, no window) is no finding: the job is saved, as before.
-  if (item.source === 'watch' && quickFind.answer !== undefined && foundNothing(quickFind.answer, item.job)) {
+  if (item.source === 'watch' && quickFind?.answer !== undefined && foundNothing(quickFind.answer, item.job)) {
     await log('info', `Skipped: ${aiName(quickFind.site)} found nothing about the client (only city/country at most) · ${item.job.title}`, { url: item.job.url });
     return;
   }
   try {
     const saved = await sendJob(item.job, item.source, quickFind);
     if (item.tabId) {
-      const how = quickFind.answer ? ` with ${aiName(quickFind.site)}'s find` : '';
+      const how = quickFind?.answer ? ` with ${aiName(quickFind.site)}'s find` : '';
       await toast(item.tabId, `${saved.created ? 'Saved to romva' : 'Updated on romva'}${how}: ${item.job.title}`);
     }
   } catch (error) {

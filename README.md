@@ -138,6 +138,13 @@ seen, so the watch does not open it again. A client name or company betaU read o
 you save by hand is always saved. An AI that did not answer (signed out, a check, no window, a full list) is not a finding:
 the job is saved with the reason, as before.
 
+**With your API key too (1.6.7).** When romva would ask your quick-find AI with your API key (`why: 'key'`), it now asks
+**before** the save as well: betaU starts it (`POST /api/upwork/quick-find/run` → a run id), asks for it every 3 seconds
+(`GET /api/upwork/quick-find/run/:id`: an extension worker's request may not wait 30 s), then saves the job once with the
+answer (`quickFind: { site, answer, via: 'api' }`) or skips it as above. The runs wait in `storage.session` (`apiRuns`), so a
+restarted worker goes on with them. romva's search failed: saved with the reason. romva restarted (404): saved at once, and
+romva searches after the save. More than 6 minutes, or an older romva: saved without it.
+
 ### The quick find romva queues (1.4.0, older betaU)
 
 For a job saved without the question above (an older betaU), after each save romva finds the job poster and the company's CEO or founders without AI, then

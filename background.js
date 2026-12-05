@@ -323,7 +323,16 @@ async function saveTab(tabId, source) {
   if (unmatched && source === 'watch') return { job, unmatched };
   const mismatch = unmatched || null;
   job = await withAllReviews(tabId, job);
-  const ask = await quickFindAsk(job);
+  const { ask, why } = await quickFindAsk(job);
+  if (why === 'key') {
+    // With the user's API key (1.6.7): romva asks before the save too (ai.js startApiRun), so a watch's
+    // job it found nothing about is never sent. Not started (an older romva): saved at once, as before.
+    const started = await startApiRun(job, source, tabId);
+    if (started) {
+      await markSeen([job.upworkId]);
+      return { job, waiting: true, site: started.site, mismatch };
+    }
+  }
   if (ask) {
     const waiting = await waitBeforeSave({ job, source, ask, tabId: source === 'page' ? tabId : null });
     if (waiting.ok) {
@@ -337,15 +346,19 @@ async function saveTab(tabId, source) {
   return { ...(await sendJob(job, source)), mismatch };
 }
 
-/** What romva wants the quick-find AI asked about this job before it is saved, or null (save at once). */
+/**
+ * What romva wants the quick-find AI asked about this job before it is saved:
+ * { ask } for betaU's window, or { ask: null, why } (`key`: romva asks with the
+ * user's API key, 1.6.7; anything else: save at once).
+ */
 async function quickFindAsk(job) {
   try {
     const result = await api('/api/upwork/quick-find/question', { method: 'POST', body: { job: forRomva(job) } });
     const ask = result && result.ask;
-    return ask && ask.site && ask.question ? ask : null;
+    return ask && ask.site && ask.question ? { ask, why: null } : { ask: null, why: (result && result.why) || null };
   } catch {
     // An older romva, or unreachable for a moment: saved as before.
-    return null;
+    return { ask: null, why: null };
   }
 }
 
