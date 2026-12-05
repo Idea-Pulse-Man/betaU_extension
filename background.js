@@ -12,7 +12,8 @@
  *   tab is opened. "New tab" (Watch rules) opens them a few tabs at a time as
  *   before. The page is refreshed every few minutes for new ones.
  * - Filters (lib/filter.js, the dashboard's sidebar): a watch saves only the jobs
- *   that match. A list card that says enough rules its job out unopened; any
+ *   that match. A list card that says enough rules its job out unopened (1.7.1: with
+ *   the search page's own data for it: the whole description, every skill); any
  *   other is opened and checked in full, before any AI and before romva hears of
  *   it ("Skipped: …" in the log). Saving a job by hand always saves it; the toast
  *   says when it does not match.
@@ -596,17 +597,124 @@ async function addToQueue(cards) {
   const { watch, queue, open, previewing } = await watchState();
   if (!watch) return;
   const queued = new Set([...queue.map((q) => q.id), ...Object.values(open).map((o) => o.id), ...(previewing ? [previewing.id] : [])]);
-  const fresh = cards.filter((c) => c?.id && !seen[c.id] && !unmatched[c.id] && !queued.has(c.id));
-  if (!fresh.length) return;
-  const matching = fresh.filter((c) => !F.check(c, filter, { card: true }));
-  const out = fresh.filter((c) => !matching.includes(c));
+  const found = cards.filter((c) => c?.id && !seen[c.id] && !unmatched[c.id] && !queued.has(c.id));
+  if (!found.length) return;
+  // 1.7.1: each card with the page's own data for its job, so the filters see the whole card first.
+  const data = await cardData(watch.tabId, found.map((c) => c.id));
+  const fresh = found.map((c) => (data[c.id] ? { ...c, ...P.fromSearchJob(data[c.id]), id: c.id, full: true } : c));
+  const why = new Map(fresh.map((c) => [c.id, F.check(c, filter, { card: true, full: Boolean(c.full) })]));
+  const matching = fresh.filter((c) => !why.get(c.id));
+  const out = fresh.filter((c) => why.get(c.id));
+  // The state may have changed while the page was read: added to what is there now.
+  const now = await watchState();
+  if (!now.watch) return;
+  const inLine = new Set(now.queue.map((q) => q.id));
   await session.set({
-    watch: { ...watch, unmatched: watch.unmatched + out.length },
-    queue: [...queue, ...matching.map((c) => ({ id: c.id, url: P.jobUrl(c.id), title: c.title || '' }))],
+    watch: { ...now.watch, unmatched: now.watch.unmatched + out.length },
+    queue: [...now.queue, ...matching.filter((c) => !inLine.has(c.id)).map((c) => ({ id: c.id, url: P.jobUrl(c.id), title: c.title || '' }))],
   });
   if (out.length) await markSeen(out.map((c) => c.id), 'unmatched');
-  await log('info', `${fresh.length} new job${fresh.length === 1 ? '' : 's'} on the watched page${out.length ? `, ${out.length} skipped by your filters (not opened)` : ''}.`);
+  const withData = fresh.filter((c) => c.full).length;
+  await log('info', `${fresh.length} new job${fresh.length === 1 ? '' : 's'} on the watched page${out.length ? `, ${out.length} skipped by your filters from the card (not opened)` : ''}${withData < fresh.length ? ` (${fresh.length - withData} with the card's text only)` : ''}.`);
+  if (out.length) {
+    const shown = out.slice(0, 5).map((c) => `${c.title || c.id} (${why.get(c.id)})`);
+    await log('info', `Skipped from the card: ${shown.join(' · ')}${out.length > 5 ? ` · and ${out.length - 5} more` : ''}`);
+  }
   void pump();
+}
+
+/**
+ * Runs in the watched page's own world (1.7.1): Upwork's data for these jobs, as the search page
+ * holds it behind its cards (the live store, the cards' own `job`, then the data the page came
+ * with). { [id]: job }, copied safely; a job not found is left out (its card's text is used).
+ */
+function grabSearchJobs(ids) {
+  const want = new Set(ids);
+  const found = {};
+  const copy = (value, depth) => {
+    if (value === null || typeof value !== 'object') return typeof value === 'function' ? undefined : value;
+    if (depth > 4) return undefined;
+    if (Array.isArray(value)) return value.slice(0, 60).map((v) => copy(v, depth + 1));
+    const out = {};
+    for (const key of Object.keys(value).slice(0, 80)) {
+      try {
+        out[key] = copy(value[key], depth + 1);
+      } catch {}
+    }
+    return out;
+  };
+  const isJob = (j) => j && typeof j === 'object' && typeof j.ciphertext === 'string' && typeof j.title === 'string';
+  const take = (j) => {
+    const id = j.ciphertext.toLowerCase();
+    if (want.has(id) && !found[id]) found[id] = copy(j, 0);
+  };
+  const done = () => Object.keys(found).length >= want.size;
+  let app = null;
+  try {
+    const box = [...document.querySelectorAll('body, body > *, #__nuxt, #app')].find((el) => el.__vue_app__);
+    app = box ? { box, app: box.__vue_app__ } : null;
+  } catch {}
+  const props = (app && app.app.config && app.app.config.globalProperties) || {};
+  const walkData = (root) => {
+    const queue = [[root, 0]];
+    const visited = new WeakSet();
+    while (queue.length && !done()) {
+      const [node, depth] = queue.shift();
+      if (!node || typeof node !== 'object' || visited.has(node) || depth > 8) continue;
+      visited.add(node);
+      if (isJob(node)) {
+        take(node);
+        continue;
+      }
+      for (const key of Object.keys(node).slice(0, 300)) {
+        try {
+          const child = node[key];
+          if (child && typeof child === 'object') queue.push([child, depth + 1]);
+        } catch {}
+      }
+    }
+  };
+  try {
+    const store = props.$store || (window.$nuxt && window.$nuxt.$store);
+    if (store && store.state) walkData(store.state);
+  } catch {}
+  // The cards themselves: each JobTile is given its job.
+  try {
+    const stack = [[app && app.box._vnode, 0]];
+    const visited = new WeakSet();
+    while (stack.length && !done()) {
+      const [vn, depth] = stack.pop();
+      if (!vn || typeof vn !== 'object' || visited.has(vn) || depth > 3000) continue;
+      visited.add(vn);
+      const c = vn.component;
+      if (c) {
+        for (const key of Object.keys(c.props || {})) {
+          try {
+            if (isJob(c.props[key])) take(c.props[key]);
+          } catch {}
+        }
+        stack.push([c.subTree, depth + 1]);
+      }
+      if (vn.suspense) stack.push([vn.suspense.activeBranch, depth + 1]);
+      if (Array.isArray(vn.children)) for (const ch of vn.children) stack.push([ch, depth + 1]);
+    }
+  } catch {}
+  try {
+    if (!done() && props.$nuxt && props.$nuxt.payload) walkData(props.$nuxt.payload);
+    if (!done() && window.__NUXT__) walkData(window.__NUXT__);
+  } catch {}
+  return found;
+}
+
+/** The search page's data for these cards' jobs; {} when it cannot be read (the cards' text is used then). */
+async function cardData(tabId, ids) {
+  if (!ids.length) return {};
+  try {
+    const [result] = await chrome.scripting.executeScript({ target: { tabId }, world: 'MAIN', func: grabSearchJobs, args: [ids] });
+    return result?.result && typeof result.result === 'object' ? result.result : {};
+  } catch {
+    return {};
+  }
 }
 
 let pumping = false;

@@ -185,6 +185,16 @@ watched search page. betaU waits for it instead of skipping the job:
 - a job tab still held after 3 minutes is closed and its job opened once more at the end of the queue (not marked
   seen); held a second time, it is skipped like a page that did not load.
 
+## Filters on the card first (1.7.1)
+
+Before a job is clicked, its card is checked with the search page's own data for it (Upwork keeps it behind each
+card: the whole description, every skill, the exact posted time, pay, level, duration, workload, proposals, the
+client's country, payment verified, spent, reviews and rating). A card that does not match is never clicked or
+opened; the log says "Skipped from the card: title (why)". With that data the card also rules on your words (the whole
+description, not only the start the card shows), the description's length and a missing rate. Only what the job
+itself shows waits for its preview: the client's rank, hires and hire rate, the freelancer location, qualifications,
+screening questions and attachments. A card whose data cannot be read is checked on its text, as before.
+
 ## A job read in its preview (1.7.0)
 
 The user's choice: no job tab. One job at a time, the Watch rules' gap apart:
