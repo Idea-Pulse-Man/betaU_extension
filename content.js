@@ -347,13 +347,41 @@
     button.style.bottom = 'auto';
   }
 
-  async function save() {
+  /** The button's job: save this job, watch this search page, or (a watched page) stop watching it (1.8.0). */
+  let watched = false;
+  const buttonMode = (v = view()) => (watched ? 'watching' : v.kind === 'job' ? 'save' : v.kind === 'list' ? 'watch' : null);
+  const BUTTON_SAYS = {
+    save: 'Save this job to romva (Alt+Shift+S) · drag to move',
+    watch: 'Watch this page with betaU: new jobs that match your filters are saved to romva (Alt+W) · drag to move',
+    watching: 'betaU is watching this page · click to stop · drag to move',
+  };
+
+  async function press() {
     if (!button || button.disabled) return;
     if (!alive()) {
-      toast('betaU was updated. Refresh this page (F5) to save the job.', true);
+      toast('betaU was updated. Refresh this page (F5) first.', true);
       retire();
       return;
     }
+    const mode = button.dataset.mode;
+    if (mode === 'save') return save();
+    if (mode === 'watching' && !confirm('Stop watching this page with betaU?')) return;
+    button.disabled = true;
+    try {
+      const result = await talk({ type: 'betaU:watch-toggle' });
+      if (result && typeof result.watching === 'boolean') setWatched(result.watching);
+    } finally {
+      if (button) button.disabled = false;
+    }
+  }
+
+  function setWatched(on) {
+    watched = Boolean(on);
+    showButton(buttonMode());
+  }
+
+  async function save() {
+    if (!button || button.disabled) return;
     button.disabled = true;
     button.classList.add('betaU-saving');
     try {
@@ -403,22 +431,23 @@
         event.preventDefault();
         return;
       }
-      save();
+      press();
     });
   }
 
-  function showButton(show) {
-    if (!show) {
+  function showButton(mode) {
+    if (!mode) {
       button?.remove();
       button = null;
       return;
     }
-    if (button && document.body.contains(button)) return;
+    if (button && document.body.contains(button)) {
+      dress(mode);
+      return;
+    }
     button = document.createElement('button');
     button.id = 'betaU-save';
     button.type = 'button';
-    button.title = 'Save this job to romva (Alt+Shift+S) · drag to move';
-    button.setAttribute('aria-label', 'Save this job to romva');
     const icon = document.createElement('img');
     try {
       icon.src = chrome.runtime.getURL('icons/romva.png');
@@ -428,6 +457,12 @@
     icon.alt = '';
     icon.draggable = false;
     button.appendChild(icon);
+    // The watched page's mark: a small eye on the button.
+    const mark = document.createElement('span');
+    mark.className = 'betaU-mark';
+    mark.textContent = '●';
+    button.appendChild(mark);
+    dress(mode);
     makeDraggable();
     document.body.appendChild(button);
     try {
@@ -441,6 +476,14 @@
     } catch {
       // betaU was reloaded: the button stays where it is.
     }
+  }
+
+  function dress(mode) {
+    button.dataset.mode = mode;
+    button.title = BUTTON_SAYS[mode];
+    button.setAttribute('aria-label', BUTTON_SAYS[mode].split(' (')[0].split(' · ')[0]);
+    button.classList.toggle('betaU-watch', mode === 'watch');
+    button.classList.toggle('betaU-watching', mode === 'watching');
   }
 
   // A smaller window must not hide a moved button.
@@ -533,7 +576,7 @@
     if (location.href === lastHref) return;
     lastHref = location.href;
     const v = view();
-    showButton(v.kind === 'job');
+    showButton(buttonMode(v));
     if (v.kind === 'job') reportReady();
   }
 
@@ -563,6 +606,10 @@
       sendResponse(closePreview(message.how));
       return false;
     }
+    if (message?.type === 'betaU:watching') {
+      setWatched(message.on);
+      return false;
+    }
     if (message?.type === 'betaU:toast') {
       toast(message.text, message.error);
       return false;
@@ -576,5 +623,7 @@
 
   onPage();
   pageTimer = setInterval(onPage, 1000);
+  // Is this page watched already (betaU reloaded, the page refreshed by the watch)?
+  talk({ type: 'betaU:watch-status' }).then((r) => r && r.watching && setWatched(true), () => undefined);
   observer.observe(document.body, { childList: true, subtree: true });
 })();

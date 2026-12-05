@@ -1,0 +1,1051 @@
+/*
+ * betaU: watching Upwork search pages (loaded by background.js; 1.8.0: several pages at once).
+ *
+ * The user picks the pages: the romva button on an Upwork search or Find Work page (or
+ * Alt+W there), or "Watch" next to an open Upwork page on the dashboard. Each watched page
+ * has its own Watch rules (read each job in its preview or a new tab, refresh every …, the
+ * refresh method, the gap between jobs, tabs at once), its own queue and its own counts. The
+ * filters and the jobs already seen are shared: a job found on two pages is read once.
+ *
+ * For each page: its new cards are checked with the filters on the page's own data for them
+ * (1.7.1); the jobs that match are read one by one, in the page's preview (1.7.0, no job tab)
+ * or in new tabs, and saved (background.js saveTab); the page is refreshed every few minutes.
+ *
+ * session `watches`: { [tabId]: { tabId, windowId, url, startedAt, saved, failed, unmatched,
+ *   rules, queue: [{ id, url, title, inTab? }], open: { [jobTabId]: { id, title, openedAt,
+ *   cloudflareAt?, cloudflareRetry? } }, lastOpenAt, previewing: { id, title, startedAt } | null,
+ *   cloudflareAt? } }. Every change goes through mutate(), one at a time.
+ */
+
+const MAX_WATCHES = 6;
+const WATCH_RELOAD = 'betaU-reload:';
+const WATCH_PUMP_ONCE = 'betaU-pump-once:';
+const LIST_PAGE = /^https:\/\/www\.upwork\.com\/(?:nx\/find-work|nx\/search\/jobs|ab\/jobs\/search|nx\/jobs\/search|search\/jobs)/;
+
+// ------------------------------------------------------------------ the watched pages, as stored
+
+let watchLock = Promise.resolve();
+
+/** Changes the watched pages, one change at a time: `change(watches)` edits them in place and may return a result. */
+function mutate(change) {
+  const run = watchLock.then(async () => {
+    const { watches = {} } = await session.get({ watches: {} });
+    const result = await change(watches);
+    await session.set({ watches });
+    return result;
+  });
+  watchLock = run.catch(() => undefined);
+  return run;
+}
+
+async function allWatches() {
+  return (await session.get({ watches: {} })).watches || {};
+}
+
+async function getWatch(tabId) {
+  return (await allWatches())[tabId] || null;
+}
+
+/** The watched page whose job tab this is: { watch, info } or null. */
+async function ownerOfJobTab(jobTabId) {
+  for (const w of Object.values(await allWatches())) if (w.open?.[jobTabId]) return { watch: w, info: w.open[jobTabId] };
+  return null;
+}
+
+/** A page's rules: its own, over the defaults (the dashboard's "Rules for new pages"), cleaned. */
+async function rulesOf(w) {
+  const d = await settings();
+  const r = { ...d, ...(w?.rules || {}) };
+  return {
+    openIn: r.openIn === 'tab' ? 'tab' : 'preview',
+    reloadMinutes: Math.min(240, Math.max(2, Math.round(Number(r.reloadMinutes)) || 10)),
+    refreshMethod: r.refreshMethod === 'soft' ? 'soft' : 'page',
+    maxTabs: Math.min(5, Math.max(1, Math.round(Number(r.maxTabs)) || 1)),
+    openGapSeconds: Math.min(600, Math.max(OPEN_GAP_MS / 1000, Math.round(Number(r.openGapSeconds)) || OPEN_GAP_MS / 1000)),
+  };
+}
+
+const shortUrl = (url) => {
+  try {
+    const u = new URL(url);
+    return `${u.pathname}${u.search}`.slice(0, 80);
+  } catch {
+    return url;
+  }
+};
+
+/** A page's name from its address: "Search “video editor” · 3 Upwork filters", "Find Work (Most Recent)". */
+function pageLabel(url) {
+  try {
+    const u = new URL(url);
+    if (/find-work/.test(u.pathname)) {
+      const feed = u.pathname.split('/').filter(Boolean).pop();
+      return feed && feed !== 'find-work' ? `Find Work (${feed.replace(/-/g, ' ')})` : 'Find Work';
+    }
+    const q = (u.searchParams.get('q') || '').replace(/\s*[\\/]+$/, '').trim();
+    const others = [...u.searchParams.keys()].filter((k) => !['q', 'sort', 'per_page', 'page', 'nbs'].includes(k)).length;
+    return `${q ? `Search “${q.slice(0, 60)}”` : 'Search (all jobs)'}${others ? ` · ${others} Upwork filter${others === 1 ? '' : 's'}` : ''}`;
+  } catch {
+    return 'Upwork page';
+  }
+}
+
+// ------------------------------------------------------------------ starting and stopping
+
+/** Starts watching the Upwork search or Find Work page on this tab (the page already watched: nothing). */
+async function startWatch(tabId) {
+  const tab = await chrome.tabs.get(tabId);
+  const url = tab.pendingUrl || tab.url || '';
+  if (!/^https:\/\/www\.upwork\.com\//.test(url)) throw new Error('Open an Upwork search or Find Work page first.');
+  if (!(await signedIn())) throw new Error('Sign in first.');
+  if (await getWatch(tabId)) return { already: true };
+  if (Object.keys(await allWatches()).length >= MAX_WATCHES) throw new Error(`Up to ${MAX_WATCHES} pages at once: stop one on the dashboard first.`);
+  await syncSeenFromServer();
+  // The token may just have been refused.
+  if (!(await signedIn())) throw new Error('Signed out. Paste a new token.');
+  const rules = await rulesOf(null);
+  const watch = { tabId, windowId: tab.windowId, url, startedAt: Date.now(), saved: 0, failed: 0, unmatched: 0, rules, queue: [], open: {}, lastOpenAt: 0, previewing: null };
+  const added = await mutate((ws) => {
+    if (ws[tabId]) return false;
+    ws[tabId] = watch;
+    return true;
+  });
+  if (!added) return { already: true };
+  await chrome.tabs.update(tabId, { autoDiscardable: false }).catch(() => undefined);
+  await chrome.alarms.create(`${WATCH_RELOAD}${tabId}`, { periodInMinutes: rules.reloadMinutes });
+  await chrome.alarms.create(PUMP_ALARM, { periodInMinutes: 1 });
+  const filters = F.summary(await currentFilter());
+  const how = rules.openIn === 'preview' ? 'each job read in its preview' : 'each job read in a new tab';
+  await log('info', `Watching ${pageLabel(url)} (refresh every ${rules.reloadMinutes} min, ${how}). ${filters.length ? `Filters: ${filters.join(', ')}.` : 'No filters: every new job.'}`, { url });
+  void watchBeat(true);
+  tellPage(tabId, true);
+  await collect(tabId);
+  return { already: false };
+}
+
+/** Stops the user asked for, or that are not a stop at all: no alert. */
+const QUIET_STOPS = ['stopped from the dashboard', 'stopped on the page', 'signed out'];
+
+/** Stops watching one page. romva hears of a stop the user did not ask for (a Telegram alert there). */
+async function stopOneWatch(tabId, why = 'stopped') {
+  const w = await mutate((ws) => {
+    const found = ws[tabId] || null;
+    delete ws[tabId];
+    return found;
+  });
+  if (!w) return;
+  await chrome.alarms.clear(`${WATCH_RELOAD}${tabId}`);
+  await chrome.alarms.clear(`${WATCH_PUMP_ONCE}${tabId}`);
+  for (const jobTabId of Object.keys(w.open || {})) chrome.tabs.remove(Number(jobTabId)).catch(() => undefined);
+  if (w.previewing) chrome.tabs.sendMessage(tabId, { type: 'betaU:preview-close' }).catch(() => undefined);
+  delete runningPreview[tabId];
+  await chrome.tabs.update(tabId, { autoDiscardable: true }).catch(() => undefined);
+  tellPage(tabId, false);
+  await log('info', `Stopped watching ${pageLabel(w.url)} (${why}). ${w.saved} saved.`, { url: w.url });
+  const left = Object.keys(await allWatches()).length;
+  if (!left) await chrome.alarms.clear(PUMP_ALARM);
+  // Signed out: romva refused the token, and tells the user itself.
+  if (why === 'signed out') return;
+  const quiet = QUIET_STOPS.includes(why);
+  if (!left) void watchBeat(false, why, quiet);
+  else if (!quiet) {
+    // Other pages are still watched: the alert for this one, then watching again.
+    await watchBeat(false, `${why} (${pageLabel(w.url)})`);
+    void watchBeat(true);
+  }
+}
+
+/** Every page (signed out, another betaU sign-in). Kept under its old name: background.js calls it. */
+async function stopWatch(why = 'stopped') {
+  for (const tabId of Object.keys(await allWatches())) await stopOneWatch(Number(tabId), why);
+}
+
+/** The page's romva button shows whether it is watched. */
+function tellPage(tabId, watching) {
+  chrome.tabs.sendMessage(tabId, { type: 'betaU:watching', on: watching }).catch(() => undefined);
+}
+
+/** romva hears from the watch: every minute while any page is watched, and when the watch stops. Unreachable: the next minute tries again. */
+async function watchBeat(watching, reason = null, byUser = false) {
+  try {
+    await api('/api/upwork/watch', { method: 'POST', body: { watching, ...(reason ? { reason } : {}), ...(byUser ? { byUser: true } : {}) } });
+  } catch {
+    // romva unreachable, or signed out (romva says so itself then).
+  }
+}
+
+/** An Upwork search made from the filters, in a new tab: set Upwork's own filters there, then watch it (romva button or Alt+W). */
+async function openFilterSearch() {
+  const tab = await chrome.tabs.create({ url: F.searchUrl(await currentFilter()), active: true });
+  return tab.id;
+}
+
+/** The dashboard saves as you type: only a real change is kept, logged and gives skipped jobs another look. */
+async function saveFilter(filter) {
+  const next = F.normalize(filter);
+  const before = await currentFilter();
+  if (JSON.stringify(next) === JSON.stringify(before)) return false;
+  // Jobs the old filters left out get another look.
+  await local.set({ filter: next, unmatched: {} });
+  const was = F.summary(before).join(', ');
+  const filters = F.summary(next);
+  if (filters.join(', ') !== was) await log('info', filters.length ? `Filters: ${filters.join(', ')}.` : 'Filters cleared: a watch saves every new job.');
+  return true;
+}
+
+/** A page's own Watch rules changed on the dashboard: kept, and the refresh timer follows. */
+async function setWatchRules(tabId, changes) {
+  const before = await getWatch(tabId);
+  if (!before) throw new Error('That page is not watched any more.');
+  const rules = await rulesOf({ rules: { ...before.rules, ...changes } });
+  await mutate((ws) => {
+    if (ws[tabId]) ws[tabId].rules = rules;
+  });
+  if (rules.reloadMinutes !== before.rules?.reloadMinutes) await chrome.alarms.create(`${WATCH_RELOAD}${tabId}`, { periodInMinutes: rules.reloadMinutes });
+  // A new gap counts from now on.
+  await chrome.alarms.clear(`${WATCH_PUMP_ONCE}${tabId}`);
+  void pump(tabId);
+  return rules;
+}
+
+// ------------------------------------------------------------------ for the dashboard
+
+/** Each watched page as the dashboard shows it. */
+async function watchesForDashboard() {
+  const out = [];
+  for (const w of Object.values(await allWatches())) {
+    const alarm = await chrome.alarms.get(`${WATCH_RELOAD}${w.tabId}`).catch(() => null);
+    const tab = await chrome.tabs.get(w.tabId).catch(() => null);
+    out.push({
+      tabId: w.tabId,
+      url: w.url,
+      label: pageLabel(w.url),
+      title: tab?.title || '',
+      startedAt: w.startedAt,
+      saved: w.saved,
+      failed: w.failed,
+      unmatched: w.unmatched,
+      queued: w.queue.length,
+      opened: Object.keys(w.open).length + (w.previewing ? 1 : 0),
+      previewing: w.previewing ? w.previewing.title || w.previewing.id : null,
+      cloudflare: Boolean(w.cloudflareAt || Object.values(w.open).some((o) => o.cloudflareAt)),
+      nextRefreshAt: alarm?.scheduledTime || null,
+      rules: await rulesOf(w),
+    });
+  }
+  return out.sort((a, b) => a.startedAt - b.startedAt);
+}
+
+/**
+ * The dashboard's "Waiting jobs" (1.6.8): each page's jobs not opened yet, then those read and
+ * waiting for the quick find before their save (ai.js). Each { kind: open | asking | ai | api, id, title, url, what }.
+ */
+async function waitingJobs() {
+  const toOpen = [];
+  for (const w of Object.values(await allWatches())) {
+    for (const q of w.queue) toOpen.push({ kind: 'open', id: q.id, title: q.title || '', url: q.url || P.jobUrl(q.id), what: q.inTab ? 'to open in a tab' : 'to read', where: pageLabel(w.url) });
+  }
+  return [...toOpen, ...(await aiWaitingJobs())];
+}
+
+/** One taken off the list: not opened or saved, and kept as seen so no page queues it again. */
+async function removeWaiting(kind, id) {
+  if (!id) return false;
+  let removed = false;
+  if (kind === 'open') {
+    const hit = await mutate((ws) => {
+      for (const w of Object.values(ws)) {
+        const found = w.queue.find((q) => q.id === id);
+        if (found) {
+          w.queue = w.queue.filter((q) => q.id !== id);
+          return found;
+        }
+      }
+      return null;
+    });
+    if (hit) {
+      await log('info', `Removed from the waiting list, not opened: ${hit.title || P.jobUrl(id)}`);
+      removed = true;
+    }
+  } else {
+    removed = await removeAiWaiting(kind, id);
+  }
+  if (removed) await markSeen([id]);
+  return removed;
+}
+
+// ------------------------------------------------------------------ new jobs on a page
+
+/** Reads a watched page's job cards and queues the new ones. */
+async function collect(tabId) {
+  if (!(await getWatch(tabId))) return;
+  let cards = [];
+  try {
+    cards = (await chrome.tabs.sendMessage(tabId, { type: 'betaU:cards' })) || [];
+  } catch {
+    return; // still loading; the page reports by itself once it has cards
+  }
+  await enqueue(tabId, cards);
+}
+
+let enqueueing = Promise.resolve();
+
+/** One list at a time: two reports of the same page (or one job on two pages) must not queue a job twice. */
+function enqueue(tabId, cards) {
+  enqueueing = enqueueing.then(() => addToQueue(tabId, cards)).catch((error) => log('error', `Could not read the watched page: ${error.message}`));
+  return enqueueing;
+}
+
+async function addToQueue(tabId, cards) {
+  const watch = await getWatch(tabId);
+  if (!watch) return;
+  // Jobs on the watched page again: Cloudflare's check there has passed (with a new page load).
+  if (cards.length && watch.cloudflareAt) await watchedPagePassed(tabId);
+  const { unmatched = {} } = await local.get({ unmatched: {} });
+  const seen = await seenMap();
+  const filter = await currentFilter();
+  // A job queued, open or in the preview on any page is not queued again.
+  const busy = new Set();
+  for (const w of Object.values(await allWatches())) {
+    for (const q of w.queue) busy.add(q.id);
+    for (const o of Object.values(w.open)) busy.add(o.id);
+    if (w.previewing) busy.add(w.previewing.id);
+  }
+  const found = cards.filter((c) => c?.id && !seen[c.id] && !unmatched[c.id] && !busy.has(c.id));
+  if (!found.length) return;
+  // 1.7.1: each card with the page's own data for its job, so the filters see the whole card first.
+  const data = await cardData(tabId, found.map((c) => c.id));
+  const fresh = found.map((c) => (data[c.id] ? { ...c, ...P.fromSearchJob(data[c.id]), id: c.id, full: true } : c));
+  const why = new Map(fresh.map((c) => [c.id, F.check(c, filter, { card: true, full: Boolean(c.full) })]));
+  const matching = fresh.filter((c) => !why.get(c.id));
+  const out = fresh.filter((c) => why.get(c.id));
+  const kept = await mutate((ws) => {
+    const w = ws[tabId];
+    if (!w) return false;
+    const inLine = new Set(w.queue.map((q) => q.id));
+    w.unmatched += out.length;
+    w.queue = [...w.queue, ...matching.filter((c) => !inLine.has(c.id)).map((c) => ({ id: c.id, url: P.jobUrl(c.id), title: c.title || '' }))];
+    return true;
+  });
+  if (!kept) return;
+  if (out.length) await markSeen(out.map((c) => c.id), 'unmatched');
+  const label = pageLabel(watch.url);
+  const withData = fresh.filter((c) => c.full).length;
+  await log('info', `${label}: ${fresh.length} new job${fresh.length === 1 ? '' : 's'}${out.length ? `, ${out.length} skipped by your filters from the card (not opened)` : ''}${withData < fresh.length ? ` (${fresh.length - withData} with the card's text only)` : ''}.`, { url: watch.url });
+  if (out.length) {
+    const shown = out.slice(0, 5).map((c) => `${c.title || c.id} (${why.get(c.id)})`);
+    await log('info', `Skipped from the card: ${shown.join(' · ')}${out.length > 5 ? ` · and ${out.length - 5} more` : ''}`);
+  }
+  void pump(tabId);
+}
+
+/**
+ * Runs in the watched page's own world (1.7.1): Upwork's data for these jobs, as the search page
+ * holds it behind its cards (the live store, the cards' own `job`, then the data the page came
+ * with). { [id]: job }, copied safely; a job not found is left out (its card's text is used).
+ */
+function grabSearchJobs(ids) {
+  const want = new Set(ids);
+  const found = {};
+  const copy = (value, depth) => {
+    if (value === null || typeof value !== 'object') return typeof value === 'function' ? undefined : value;
+    if (depth > 4) return undefined;
+    if (Array.isArray(value)) return value.slice(0, 60).map((v) => copy(v, depth + 1));
+    const out = {};
+    for (const key of Object.keys(value).slice(0, 80)) {
+      try {
+        out[key] = copy(value[key], depth + 1);
+      } catch {}
+    }
+    return out;
+  };
+  const isJob = (j) => j && typeof j === 'object' && typeof j.ciphertext === 'string' && typeof j.title === 'string';
+  const take = (j) => {
+    const id = j.ciphertext.toLowerCase();
+    if (want.has(id) && !found[id]) found[id] = copy(j, 0);
+  };
+  const done = () => Object.keys(found).length >= want.size;
+  let app = null;
+  try {
+    const box = [...document.querySelectorAll('body, body > *, #__nuxt, #app')].find((el) => el.__vue_app__);
+    app = box ? { box, app: box.__vue_app__ } : null;
+  } catch {}
+  const props = (app && app.app.config && app.app.config.globalProperties) || {};
+  const walkData = (root) => {
+    const queue = [[root, 0]];
+    const visited = new WeakSet();
+    while (queue.length && !done()) {
+      const [node, depth] = queue.shift();
+      if (!node || typeof node !== 'object' || visited.has(node) || depth > 8) continue;
+      visited.add(node);
+      if (isJob(node)) {
+        take(node);
+        continue;
+      }
+      for (const key of Object.keys(node).slice(0, 300)) {
+        try {
+          const child = node[key];
+          if (child && typeof child === 'object') queue.push([child, depth + 1]);
+        } catch {}
+      }
+    }
+  };
+  try {
+    const store = props.$store || (window.$nuxt && window.$nuxt.$store);
+    if (store && store.state) walkData(store.state);
+  } catch {}
+  // The cards themselves: each JobTile is given its job.
+  try {
+    const stack = [[app && app.box._vnode, 0]];
+    const visited = new WeakSet();
+    while (stack.length && !done()) {
+      const [vn, depth] = stack.pop();
+      if (!vn || typeof vn !== 'object' || visited.has(vn) || depth > 3000) continue;
+      visited.add(vn);
+      const c = vn.component;
+      if (c) {
+        for (const key of Object.keys(c.props || {})) {
+          try {
+            if (isJob(c.props[key])) take(c.props[key]);
+          } catch {}
+        }
+        stack.push([c.subTree, depth + 1]);
+      }
+      if (vn.suspense) stack.push([vn.suspense.activeBranch, depth + 1]);
+      if (Array.isArray(vn.children)) for (const ch of vn.children) stack.push([ch, depth + 1]);
+    }
+  } catch {}
+  try {
+    if (!done() && props.$nuxt && props.$nuxt.payload) walkData(props.$nuxt.payload);
+    if (!done() && window.__NUXT__) walkData(window.__NUXT__);
+  } catch {}
+  return found;
+}
+
+/** The search page's data for these cards' jobs; {} when it cannot be read (the cards' text is used then). */
+async function cardData(tabId, ids) {
+  if (!ids.length) return {};
+  try {
+    const [result] = await chrome.scripting.executeScript({ target: { tabId }, world: 'MAIN', func: grabSearchJobs, args: [ids] });
+    return result?.result && typeof result.result === 'object' ? result.result : {};
+  } catch {
+    return {};
+  }
+}
+
+// ------------------------------------------------------------------ reading the queued jobs
+
+const pumping = new Set();
+
+/**
+ * Reads a page's queued jobs its rules' gap apart (4 s at least): one at a time in the page's
+ * preview (1.7.0), or up to its tab limit in new tabs; drops tabs that took too long.
+ */
+async function pump(tabId) {
+  if (pumping.has(tabId)) return;
+  pumping.add(tabId);
+  try {
+    for (;;) {
+      const w = await getWatch(tabId);
+      if (!w) return;
+      const now = Date.now();
+      for (const [jobTabId, info] of Object.entries(w.open)) {
+        if (info.cloudflareAt) {
+          if (now - info.cloudflareAt > CLOUDFLARE_WAIT_MS) await cloudflareGaveUp(Number(jobTabId));
+        } else if (now - info.openedAt > JOB_TAB_TIMEOUT_MS) {
+          await finishJobTab(Number(jobTabId), new Error('the job page did not finish loading'));
+        }
+      }
+      // A preview this worker is not reading (it stopped meanwhile, or the read hangs): opened in a tab instead.
+      if (w.previewing && (runningPreview[tabId] !== w.previewing.startedAt || now - w.previewing.startedAt > PREVIEW_STUCK_MS)) {
+        await previewGaveUp(tabId, w.previewing);
+      }
+      const fresh = await getWatch(tabId);
+      if (!fresh) return;
+      const rules = await rulesOf(fresh);
+      const [head] = fresh.queue;
+      if (!head) return;
+      const viaPreview = rules.openIn === 'preview' && !head.inTab;
+      if (viaPreview ? fresh.previewing : Object.keys(fresh.open).length >= rules.maxTabs) return;
+      // While Cloudflare's check is up, a new tab would only meet it too: the next one opens once it has passed.
+      if (fresh.cloudflareAt || Object.values(fresh.open).some((o) => o.cloudflareAt)) return;
+      const wait = rules.openGapSeconds * 1000 - (Date.now() - fresh.lastOpenAt);
+      // A long gap (30 s, 1 min, …): an alarm wakes the worker for the next job, which may sleep meanwhile.
+      if (wait > 20_000) {
+        await chrome.alarms.create(`${WATCH_PUMP_ONCE}${tabId}`, { when: Date.now() + wait });
+        return;
+      }
+      if (wait > 0) await sleep(wait);
+      // Read again after the gap: a job removed on the dashboard meanwhile is not opened.
+      const next = await mutate((ws) => {
+        const now2 = ws[tabId];
+        if (!now2 || !now2.queue.length) return null;
+        const job = now2.queue[0];
+        if (rules.openIn === 'preview' && !job.inTab) {
+          if (now2.previewing) return null;
+          now2.queue = now2.queue.slice(1);
+          now2.previewing = { id: job.id, title: job.title || '', startedAt: Date.now() };
+          now2.lastOpenAt = Date.now();
+          return { job, preview: now2.previewing };
+        }
+        if (Object.keys(now2.open).length >= rules.maxTabs) return null;
+        now2.queue = now2.queue.slice(1);
+        now2.lastOpenAt = Date.now();
+        return { job };
+      });
+      if (!next) return;
+      if (next.preview) {
+        runningPreview[tabId] = next.preview.startedAt;
+        void previewJob(tabId, next.preview);
+        continue;
+      }
+      const job = next.job;
+      const tab = await chrome.tabs.create({ url: job.url, active: false, windowId: w.windowId }).catch(() => chrome.tabs.create({ url: job.url, active: false }));
+      const info = { id: job.id, title: job.title || '', openedAt: Date.now(), ...(job.cloudflareRetry ? { cloudflareRetry: true } : {}) };
+      const placed = await mutate((ws) => {
+        if (!ws[tabId]) return false;
+        ws[tabId].open[tab.id] = info;
+        return true;
+      });
+      if (!placed) chrome.tabs.remove(tab.id).catch(() => undefined);
+    }
+  } finally {
+    pumping.delete(tabId);
+  }
+}
+
+// ------------------------------------------------------------------ a job read in its preview (1.7.0)
+
+/** The preview each page is being read in by this worker now ({ [tabId]: startedAt }); a worker that stopped and started again reads none. */
+const runningPreview = {};
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const askTab = (tabId, message) => chrome.tabs.sendMessage(tabId, message).catch(() => null);
+
+/**
+ * One job, read on the watched page itself (the user's choice: no job tab): its card is clicked,
+ * Upwork opens its preview with the full job, the client's box and their reviews; betaU waits until
+ * it is drawn, reads and saves it as from a job tab (filters, quick find, romva), then closes the
+ * preview. When the card is gone or the preview does not open, the job is opened in a new tab instead.
+ * The waiting is timed here: the watched page is usually a hidden tab, where Chrome slows its timers.
+ */
+async function previewJob(tabId, info) {
+  const hint = { id: info.id, title: info.title };
+  let error = null;
+  let unmatched = false;
+  let inTab = false;
+  let opened = null;
+  try {
+    const clicked = await askTab(tabId, { type: 'betaU:preview-open', id: info.id });
+    if (!clicked?.ok) {
+      inTab = true;
+      throw new Error(clicked?.why || 'the watched page did not answer');
+    }
+    opened = await previewDrawn(tabId, hint);
+    if (!opened.ok) {
+      inTab = opened.inTab;
+      throw new Error(opened.why);
+    }
+    // Give the panel a moment to draw the client's box and the activity.
+    await sleep(1500);
+    const saved = await saveTab(tabId, 'watch', opened.fullPage ? null : hint);
+    if (saved.unmatched) {
+      unmatched = true;
+      await markSeen([saved.job.upworkId], 'unmatched');
+      // Stays in this Chrome: nothing about a skipped job goes to romva or an AI.
+      await log('info', `Skipped: ${saved.unmatched} · ${saved.job.title}`, { url: saved.job.url });
+    }
+  } catch (e) {
+    error = e;
+  }
+  // Given up meanwhile (previewGaveUp): another job may be in the preview now, so nothing more here.
+  if (runningPreview[tabId] !== info.startedAt) return;
+  await closePreview(tabId, opened?.fullPage);
+  delete runningPreview[tabId];
+  await finishPreview(tabId, info, error, unmatched, inTab);
+}
+
+/**
+ * Waits for the job's preview: its title and "About the client" drawn, then the client's reviews
+ * (up to 4 s more). Cloudflare's check on the page: waited for, up to its own limit.
+ * { ok, fullPage } (fullPage: the click opened the job's own page in the watched tab) or { ok: false, why, inTab }.
+ */
+async function previewDrawn(tabId, hint) {
+  let started = Date.now();
+  const firstAt = started;
+  let drawnAt = 0;
+  for (;;) {
+    const s = await askTab(tabId, { type: 'betaU:preview-state', id: hint.id, title: hint.title });
+    const now = Date.now();
+    if (!(await getWatch(tabId))) return { ok: false, why: 'the watch stopped', inTab: false };
+    if (s?.cloudflare) {
+      // The watched page's own Cloudflare handling (onCloudflare) logs it and brings the tab up when stuck.
+      if (now - firstAt > CLOUDFLARE_WAIT_MS) return { ok: false, why: `Cloudflare's check did not pass in ${CLOUDFLARE_WAIT_MS / 60_000} min`, inTab: true };
+      started = now;
+      drawnAt = 0;
+    } else if (s?.drawn && (!s.fullPage || s.urlId === hint.id)) {
+      if (!drawnAt) drawnAt = now;
+      if (s.reviews || now - drawnAt > 4000) return { ok: true, fullPage: s.fullPage };
+    } else if (now - started > PREVIEW_OPEN_MS) {
+      return { ok: false, why: 'its preview did not open', inTab: true };
+    }
+    await sleep(500);
+  }
+}
+
+/**
+ * Closes the preview so the watched list is back: its own back/close button, then Escape, then the
+ * browser's Back (when Upwork put the job in the address); a job's own page opened by the click: Back.
+ * Still not back: the watched page is loaded again.
+ */
+async function closePreview(tabId, fullPage) {
+  const back = (s) => s && s.kind === 'list' && !s.urlId && !s.anyPanel;
+  const state = () => askTab(tabId, { type: 'betaU:preview-state', id: '', title: '' });
+  const waitBack = async (ms) => {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      if (back(await state())) return true;
+      await sleep(400);
+    }
+    return false;
+  };
+  if (back(await state())) return;
+  if (!fullPage) {
+    for (const how of ['button', 'escape']) {
+      await askTab(tabId, { type: 'betaU:preview-close', how });
+      if (await waitBack(4000)) return;
+    }
+  }
+  const now = await state();
+  // Upwork leaves a closing panel in a hidden tab until it is shown: back on the list address is enough.
+  if (now && now.kind === 'list' && !now.urlId && !fullPage) return;
+  if (now?.urlId || fullPage) {
+    await chrome.tabs.goBack(tabId).catch(() => undefined);
+    if (await waitBack(8000)) return;
+  }
+  const w = await getWatch(tabId);
+  if (!w) return;
+  await log('error', `Could not close the job preview on ${pageLabel(w.url)}: the page is loaded again.`, { url: w.url });
+  await chrome.tabs.update(tabId, { url: w.url }).catch(() => undefined);
+}
+
+/** The preview's job is done: counted, or (card gone, preview did not open) put first in line for a new tab. */
+async function finishPreview(tabId, info, error, unmatched, inTab) {
+  const done = await mutate((ws) => {
+    const w = ws[tabId];
+    if (!w || w.previewing?.startedAt !== info.startedAt) return false;
+    w.previewing = null;
+    if (error && inTab) {
+      w.queue = [{ id: info.id, url: P.jobUrl(info.id), title: info.title || '', inTab: true }, ...w.queue.filter((q) => q.id !== info.id)];
+    } else if (error) w.failed += 1;
+    else if (unmatched) w.unmatched += 1;
+    else w.saved += 1;
+    return true;
+  });
+  if (!done) return;
+  if (error && inTab) {
+    await log('info', `Not read in its preview (${error.message}): opening it in a new tab instead. ${info.title || info.id}`, { url: P.jobUrl(info.id) });
+  } else if (error) {
+    // Seen anyway: a job that cannot be read is not opened again and again.
+    await markSeen([info.id]);
+    await log('error', `Skipped ${info.title || info.id}: ${error.message}`, { url: P.jobUrl(info.id) });
+  }
+  void pump(tabId);
+}
+
+/** A preview left over (the worker stopped while reading it): its job goes to a new tab. */
+async function previewGaveUp(tabId, previewing) {
+  delete runningPreview[tabId];
+  await finishPreview(tabId, previewing, new Error('reading its preview did not finish'), false, true);
+}
+
+// ------------------------------------------------------------------ a job read in a new tab
+
+const reading = new Set();
+
+/** A job tab a watch opened has loaded: save it and close it (once). */
+async function onJobTabReady(jobTabId) {
+  if (reading.has(jobTabId)) return;
+  const owner = await ownerOfJobTab(jobTabId);
+  if (!owner) return;
+  reading.add(jobTabId);
+  try {
+    // Ready after Cloudflare's check (it passed with a new page load): its time counts from now.
+    if (owner.info.cloudflareAt) await cloudflarePassed(jobTabId);
+    // Give the page a moment to draw the client box and the activity.
+    await sleep(2500);
+    const { job, unmatched } = await saveTab(jobTabId, 'watch');
+    if (unmatched) {
+      await markSeen([job.upworkId], 'unmatched');
+      // Stays in this Chrome: nothing about a skipped job goes to romva or an AI.
+      await log('info', `Skipped: ${unmatched} · ${job.title}`, { url: job.url });
+    }
+    await finishJobTab(jobTabId, null, Boolean(unmatched));
+  } catch (error) {
+    await finishJobTab(jobTabId, error);
+  } finally {
+    reading.delete(jobTabId);
+  }
+}
+
+async function finishJobTab(jobTabId, error, unmatched = false) {
+  const owner = await mutate((ws) => {
+    for (const w of Object.values(ws)) {
+      const info = w.open[jobTabId];
+      if (!info) continue;
+      delete w.open[jobTabId];
+      if (error) w.failed += 1;
+      else if (unmatched) w.unmatched += 1;
+      else w.saved += 1;
+      return { tabId: w.tabId, info };
+    }
+    return null;
+  });
+  if (!owner) return;
+  if (error) {
+    // Seen anyway: a job that cannot be read is not opened again and again.
+    await markSeen([owner.info.id]);
+    await log('error', `Skipped ${owner.info.title || owner.info.id}: ${error.message}`, { url: P.jobUrl(owner.info.id) });
+  }
+  chrome.tabs.remove(jobTabId).catch(() => undefined);
+  void pump(owner.tabId);
+}
+
+// ------------------------------------------------------------------ Cloudflare's check (1.6.4)
+
+/**
+ * Cloudflare's "Just a moment…" / "Verify you are human" page on a watched page or one of its job
+ * tabs (content.js tells). It usually passes by itself: betaU waits, opens no new job meanwhile, and
+ * goes on by itself once it has passed. Still there after 15 s: the tab comes to the front for you.
+ */
+async function onCloudflare(tabId, { stuck = false, passed = false } = {}) {
+  const watched = await getWatch(tabId);
+  const owner = watched ? null : await ownerOfJobTab(tabId);
+  if (!watched && !owner) return;
+  const where = watched ? pageLabel(watched.url) : `the job page${owner.info.title ? ` “${owner.info.title}”` : ''}`;
+  if (passed) {
+    if (watched) await watchedPagePassed(tabId);
+    else await cloudflarePassed(tabId);
+    return;
+  }
+  if (stuck) {
+    await chrome.tabs.update(tabId, { active: true }).catch(() => undefined);
+    await log('error', `Cloudflare's check on ${where} did not pass by itself: click its box on that tab. betaU goes on by itself once it passes.`);
+    return;
+  }
+  const marked = await mutate((ws) => {
+    if (watched) {
+      const w = ws[tabId];
+      if (!w || w.cloudflareAt) return false;
+      w.cloudflareAt = Date.now();
+      return true;
+    }
+    const w = ws[owner.watch.tabId];
+    const info = w?.open[tabId];
+    if (!info || info.cloudflareAt) return false;
+    info.cloudflareAt = Date.now();
+    return true;
+  });
+  if (marked) await log('info', `Cloudflare's check on ${where}: waiting for it to pass.`);
+}
+
+/** A job tab's check has passed: the job is read as usual, with the usual time to load. */
+async function cloudflarePassed(jobTabId) {
+  const took = await mutate((ws) => {
+    for (const w of Object.values(ws)) {
+      const info = w.open[jobTabId];
+      if (!info?.cloudflareAt) continue;
+      const ms = Date.now() - info.cloudflareAt;
+      delete info.cloudflareAt;
+      info.openedAt = Date.now();
+      return ms;
+    }
+    return null;
+  });
+  if (took !== null) await log('info', `Cloudflare's check passed (${Math.round(took / 1000)} s): reading the job.`);
+}
+
+/** A watched page's check has passed: its jobs are read, and jobs open again. */
+async function watchedPagePassed(tabId) {
+  const took = await mutate((ws) => {
+    const w = ws[tabId];
+    if (!w?.cloudflareAt) return null;
+    const ms = Date.now() - w.cloudflareAt;
+    delete w.cloudflareAt;
+    return ms;
+  });
+  if (took === null) return;
+  await log('info', `Cloudflare's check on the watched page passed (${Math.round(took / 1000)} s): going on.`);
+  setTimeout(() => void collect(tabId), 2000);
+  void pump(tabId);
+}
+
+/** A job tab Cloudflare held too long: closed, and its job opened once more at the end of its page's queue (not marked seen). */
+async function cloudflareGaveUp(jobTabId) {
+  const owner = await ownerOfJobTab(jobTabId);
+  if (!owner) return;
+  const { info } = owner;
+  if (info.cloudflareRetry) {
+    await finishJobTab(jobTabId, new Error(`Cloudflare's check did not pass in ${CLOUDFLARE_WAIT_MS / 60_000} min, twice`));
+    return;
+  }
+  await mutate((ws) => {
+    const w = ws[owner.watch.tabId];
+    if (!w) return;
+    delete w.open[jobTabId];
+    w.queue = [...w.queue.filter((q) => q.id !== info.id), { id: info.id, url: P.jobUrl(info.id), title: info.title || '', cloudflareRetry: true, inTab: true }];
+  });
+  chrome.tabs.remove(jobTabId).catch(() => undefined);
+  await log('error', `Cloudflare's check did not pass in ${CLOUDFLARE_WAIT_MS / 60_000} min: ${info.title || info.id} is opened once more later.`, { url: P.jobUrl(info.id) });
+}
+
+// ------------------------------------------------------------------ refreshing a page
+
+/**
+ * The watched page again, by its rules' method: `page` reloads the whole page; `soft` (1.6.3) writes
+ * "/" or "\" at the end of the page's search box and searches, as a person would, so Upwork loads the list
+ * again without reloading the page. Upwork ignores the sign, so the jobs found stay the same. When the search
+ * does not start, the same search is loaded as an address; a page with no search box is reloaded.
+ */
+async function refreshWatched(tabId) {
+  const w = await getWatch(tabId);
+  if (!w) return;
+  // While jobs are still open, queued or in the preview, the page waits for them.
+  if (w.queue.length || Object.keys(w.open).length || w.previewing) return;
+  const { refreshMethod } = await rulesOf(w);
+  try {
+    if (refreshMethod === 'soft') {
+      const [result] = await chrome.scripting.executeScript({ target: { tabId }, world: 'MAIN', func: softRefresh });
+      if (result?.result === 'page') return;
+      if (result?.result) {
+        await chrome.tabs.update(tabId, { url: result.result });
+        return;
+      }
+    }
+    await chrome.tabs.reload(tabId);
+  } catch {
+    void stopOneWatch(tabId, 'the watched tab is gone');
+  }
+}
+
+/**
+ * In the watched page (MAIN world): the search box gets "/" at its end, or "\" when it ends with "/" already,
+ * and Enter. Gives 'page' when Upwork searched, the search's address when it did not, '' off a search page.
+ */
+async function softRefresh() {
+  if (!/\/search\/jobs/.test(location.pathname)) return '';
+  const visible = (el) => el.offsetParent !== null && !el.disabled;
+  const boxes = [...document.querySelectorAll('input[type="search"], input[type="text"], input:not([type])')].filter(
+    (el) => visible(el) && /search/i.test(`${el.placeholder} ${el.getAttribute('aria-label')} ${el.name} ${el.id} ${el.dataset.test || ''}`),
+  );
+  // The box above the list, not the one in Upwork's top bar.
+  const box = boxes.find((el) => !el.closest('header, nav, [role="banner"]')) || null;
+  const url = new URL(location.href);
+  const now = box ? box.value : url.searchParams.get('q') || '';
+  const base = now.replace(/\s*[\\/]+$/, '');
+  const sign = /\/$/.test(now) ? '\\' : '/';
+  const next = base ? `${base} ${sign}` : sign;
+  url.searchParams.set('q', next);
+  if (!box) return url.href;
+
+  const before = location.href;
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+  box.focus();
+  setter.call(box, next);
+  box.dispatchEvent(new Event('input', { bubbles: true }));
+  box.dispatchEvent(new Event('change', { bubbles: true }));
+  const key = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true };
+  for (const type of ['keydown', 'keypress', 'keyup']) box.dispatchEvent(new KeyboardEvent(type, key));
+  const moved = () => new Promise((done) => setTimeout(() => done(location.href !== before), 2500));
+  if (await moved()) return 'page';
+  // Enter did nothing: the box's own search button, then the address.
+  const scope = box.form || box.closest('[role="search"], [class*="search" i]') || box.parentElement;
+  const button = scope?.querySelector('button[type="submit"], button[aria-label*="search" i], button[data-test*="search" i]');
+  if (button) {
+    button.click();
+    if (await moved()) return 'page';
+  }
+  return url.href;
+}
+
+// ------------------------------------------------------------------ the page's romva button and Alt+W
+
+/**
+ * The romva button on a search page, or Alt+W there (1.6.5): watch this page; on a watched page
+ * the button stops it (it asks first, on the page). The page's toast says what happened.
+ */
+async function watchFromPage(tabId, { toggle = false } = {}) {
+  const v = await chrome.tabs.sendMessage(tabId, { type: 'betaU:view' }).catch(() => null);
+  if (!v) return log('error', 'Alt+W: this Upwork tab has no betaU yet. Reload the page, then press Alt+W again.');
+  const watched = await getWatch(tabId);
+  if (watched) {
+    if (!toggle) return toast(tabId, `Already watching this page (${pageLabel(watched.url)}). Stop it with the romva button or on the dashboard.`);
+    await stopOneWatch(tabId, 'stopped on the page');
+    return toast(tabId, 'Stopped watching this page.');
+  }
+  if (v.kind === 'job' && v.panel) return toast(tabId, 'Close the job’s details panel first, then watch the search page.', true);
+  if (v.kind !== 'list') return toast(tabId, 'betaU watches a search or Find Work page. Open one, then press its romva button or Alt+W.', true);
+  try {
+    await startWatch(tabId);
+    const w = await getWatch(tabId);
+    const rules = await rulesOf(w);
+    const others = Object.keys(await allWatches()).length - 1;
+    await toast(tabId, `Watching this page: new jobs that match your filters are saved to romva (refresh every ${rules.reloadMinutes} min).${others ? ` ${others + 1} pages watched now.` : ''}`);
+  } catch (error) {
+    await log('error', `Could not watch: ${error.message}`);
+    await toast(tabId, `Could not watch: ${error.message}`, true);
+  }
+}
+
+chrome.commands.onCommand.addListener(async (command, tab) => {
+  if (command !== 'save-job' && command !== 'watch-page') return;
+  const target = tab?.id ? tab : (await chrome.tabs.query({ active: true, currentWindow: true }))[0];
+  if (!target?.id || !/^https:\/\/www\.upwork\.com\//.test(target.url || '')) return;
+  void (command === 'save-job' ? saveFromUser(target.id) : watchFromPage(target.id));
+});
+
+// ------------------------------------------------------------------ events
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  const reply = (promise) => {
+    promise.then(sendResponse, (error) => sendResponse({ ok: false, error: error.message }));
+    return true;
+  };
+  const fromTab = sender.tab?.id;
+  switch (message?.type) {
+    case 'betaU:save':
+      return reply(saveFromUser(message.tabId ?? fromTab));
+    case 'betaU:cards-changed':
+      if (fromTab) {
+        getWatch(fromTab).then((w) => {
+          if (w) void enqueue(fromTab, message.cards);
+        });
+      }
+      return false;
+    case 'betaU:job-ready':
+      if (fromTab) void onJobTabReady(fromTab);
+      return false;
+    case 'betaU:cloudflare':
+      if (fromTab) void onCloudflare(fromTab, message);
+      return false;
+    case 'betaU:pause':
+      // A hidden tab's wait, timed here (content.js pause(), 1.7.0).
+      setTimeout(() => sendResponse(true), Math.min(10_000, Math.max(0, Number(message.ms) || 0)));
+      return true;
+    case 'betaU:sign-in':
+      return reply(signIn(message));
+    case 'betaU:sign-out':
+      return reply(signOut().then(() => ({ ok: true })));
+    // The romva button on a search page (1.8.0): watch it, or stop watching it.
+    case 'betaU:watch-toggle':
+      return reply(watchFromPage(fromTab, { toggle: true }).then(async () => ({ ok: true, watching: Boolean(await getWatch(fromTab)) })));
+    case 'betaU:watch-status':
+      return reply(getWatch(fromTab).then((w) => ({ watching: Boolean(w) })));
+    case 'betaU:watch-start':
+      return reply(startWatch(Number(message.tabId)).then((r) => ({ ok: true, ...r })));
+    case 'betaU:watch-stop':
+      return reply((message.tabId ? stopOneWatch(Number(message.tabId), 'stopped from the dashboard') : stopWatch('stopped from the dashboard')).then(() => ({ ok: true })));
+    case 'betaU:watch-rules':
+      return reply(setWatchRules(Number(message.tabId), message.rules || {}).then((rules) => ({ ok: true, rules })));
+    case 'betaU:open-search':
+    case 'betaU:watch-search':
+      return reply(openFilterSearch().then(() => ({ ok: true })));
+    case 'betaU:filter-save':
+      return reply(
+        (async () => {
+          const changed = await saveFilter(message.filter);
+          if (message.watch) await openFilterSearch();
+          else if (changed) for (const tabId of Object.keys(await allWatches())) void collect(Number(tabId));
+          return { ok: true, changed };
+        })(),
+      );
+    case 'betaU:status':
+      return reply(
+        (async () => {
+          const [auth, s, stored] = await Promise.all([signedIn(), settings(), local.get({ today: {}, lastJob: null, log: [], authError: null, filter: {} })]);
+          return {
+            user: auth?.user || null,
+            token: auth ? { label: auth.label, expiresAt: auth.expiresAt } : null,
+            authError: stored.authError,
+            settings: s,
+            filters: F.summary(stored.filter),
+            watches: await watchesForDashboard(),
+            maxWatches: MAX_WATCHES,
+            waiting: await waitingJobs(),
+            today: stored.today.date === todayKey() ? stored.today.count || 0 : 0,
+            lastJob: stored.lastJob,
+            log: stored.log.slice(0, 80),
+          };
+        })(),
+      );
+    // The rules a newly watched page starts with (the dashboard's "Rules for new pages").
+    case 'betaU:settings':
+      return reply(local.set(message.settings).then(() => ({ ok: true })));
+    case 'betaU:waiting-remove':
+      return reply(removeWaiting(String(message.kind || ''), String(message.id || '')).then((removed) => ({ ok: removed })));
+    case 'betaU:clear-log':
+      return reply(local.set({ log: [] }).then(() => ({ ok: true })));
+    case 'betaU:forget-seen':
+      return reply(local.set({ seen: {} }).then(() => syncSeenFromServer()).then((n) => ({ ok: true, known: n })));
+    default:
+      return false;
+  }
+});
+
+/** Upwork's sign-in page: the watch cannot go on. */
+const UPWORK_SIGN_IN = /^https:\/\/www\.upwork\.com\/(ab\/account-security\/login|nx\/login|login)\b/;
+
+chrome.tabs.onUpdated.addListener((tabId, change) => {
+  if (change.url) {
+    void getWatch(tabId).then(async (w) => {
+      if (!w) return;
+      if (UPWORK_SIGN_IN.test(change.url)) return stopOneWatch(tabId, 'signed out of Upwork');
+      // Upwork's own filters changed on the watched page (a new search address): the watch follows it.
+      if (LIST_PAGE.test(change.url) && !P.jobIdFrom(change.url) && change.url !== w.url) {
+        await mutate((ws) => {
+          if (ws[tabId]) ws[tabId].url = change.url;
+        });
+      }
+    });
+  }
+  if (change.status !== 'complete') return;
+  void getWatch(tabId).then((w) => {
+    if (!w) return;
+    tellPage(tabId, true);
+    setTimeout(() => void collect(tabId), 3000);
+  });
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  void getWatch(tabId).then(async (w) => {
+    if (w) return stopOneWatch(tabId, 'the watched tab was closed');
+    if (await ownerOfJobTab(tabId)) return finishJobTab(tabId, new Error('the tab was closed'));
+  });
+});
+
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name.startsWith(WATCH_PUMP_ONCE)) void pump(Number(alarm.name.slice(WATCH_PUMP_ONCE.length)));
+  if (alarm.name.startsWith(WATCH_RELOAD)) void refreshWatched(Number(alarm.name.slice(WATCH_RELOAD.length)));
+  if (alarm.name === PUMP_ALARM) {
+    void allWatches().then((ws) => {
+      const ids = Object.keys(ws);
+      for (const tabId of ids) void pump(Number(tabId));
+      if (ids.length) void watchBeat(true);
+    });
+  }
+});
+
+// romva's "Open on Upwork": the job's page in a tab right behind romva's, which keeps the focus.
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (!message || message.type !== 'betaU:open-tab') return false;
+  const url = String(message.url || '');
+  if (!/^https:\/\/www\.upwork\.com\//i.test(url)) {
+    sendResponse({ ok: false, error: 'Only Upwork pages.' });
+    return false;
+  }
+  const from = sender.tab;
+  chrome.tabs
+    .create({ url, active: false, ...(from ? { index: from.index + 1, openerTabId: from.id, windowId: from.windowId } : {}) })
+    .then(() => sendResponse({ ok: true }), (error) => sendResponse({ ok: false, error: error.message }));
+  return true;
+});
