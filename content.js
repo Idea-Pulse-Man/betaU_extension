@@ -36,6 +36,46 @@
     return { kind: 'other' };
   }
 
+  // ---------------------------------------------------------------- Cloudflare's check
+
+  /** Cloudflare's "Just a moment…" / "Verify you are human" page in place of Upwork's. */
+  function cloudflare() {
+    if (/^just a moment/i.test(document.title)) return true;
+    if (document.querySelector('#challenge-form, #challenge-running, #challenge-stage, #cf-challenge-running')) return true;
+    const head = (document.body?.innerText || '').slice(0, 1500);
+    return (
+      /verify you are (a )?human|checking (if the site connection is secure|your browser)|performing security verification|needs to review the security of your connection/i.test(head) &&
+      !document.querySelector('[data-test="job-title"], [data-test="JobTile"], [data-test="job-tile-list"]')
+    );
+  }
+
+  // It usually passes by itself in a few seconds. betaU waits for it: after 15 s the tab comes to
+  // the front (click its box), and once it passes the watch goes on to the next step by itself.
+  const CLOUDFLARE_STUCK_MS = 15_000;
+  let cloudflareAt = 0;
+  let cloudflareStuck = false;
+
+  function followCloudflare() {
+    const kind = view().kind;
+    if (cloudflare()) {
+      if (!cloudflareAt) {
+        cloudflareAt = Date.now();
+        talk({ type: 'betaU:cloudflare', kind }).catch(() => undefined);
+      } else if (!cloudflareStuck && Date.now() - cloudflareAt > CLOUDFLARE_STUCK_MS) {
+        cloudflareStuck = true;
+        talk({ type: 'betaU:cloudflare', kind, stuck: true }).catch(() => undefined);
+      }
+      return;
+    }
+    if (!cloudflareAt) return;
+    // Passed without a new page load: the page is read again as if it had just opened.
+    cloudflareAt = 0;
+    cloudflareStuck = false;
+    talk({ type: 'betaU:cloudflare', kind, passed: true }).catch(() => undefined);
+    lastHref = '';
+    readySent = '';
+  }
+
   // ---------------------------------------------------------------- one job
 
   /** The element that holds the job: the details panel on a list page, else the page. */
@@ -294,11 +334,18 @@
   function reportReady() {
     const v = view();
     if (v.kind !== 'job' || v.panel || readySent === location.href) return;
-    const started = Date.now();
+    let started = Date.now();
     let drawnAt = 0;
     const href = location.href;
     const tick = () => {
       if (location.href !== href) return;
+      // Cloudflare's check first: no reading (nor "not loaded") until it has passed.
+      if (cloudflare()) {
+        started = Date.now();
+        drawnAt = 0;
+        setTimeout(tick, 1000);
+        return;
+      }
       const root = jobRoot(false);
       const body = text(root);
       const hasTitle = Boolean(firstText(root, ['h1', 'h4', '[data-test="job-title"]']));
@@ -348,6 +395,7 @@
 
   function onPage() {
     if (!alive()) return retire();
+    followCloudflare();
     if (location.href === lastHref) return;
     lastHref = location.href;
     const v = view();

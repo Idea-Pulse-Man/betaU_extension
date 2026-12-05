@@ -158,6 +158,18 @@ stays open: sign in there and search again. Sign in to your AIs in this Chrome f
 OpenAI's terms list automatically extracting ChatGPT's answers as not allowed, so the account could be limited. An API
 key on My profile avoids the new window.
 
+## Cloudflare's check (1.6.4)
+
+Upwork sometimes shows Cloudflare's "Just a moment…" / "Verify you are human" page in place of a job or the
+watched search page. betaU waits for it instead of skipping the job:
+
+- it usually passes by itself in a few seconds; then the watch goes on by itself (the job is read and saved, the
+  next job tab opens);
+- no new job tab opens while a check is up (it would only meet the check too);
+- still there after 15 s: that tab comes to the front, and the log says to click its box; betaU goes on once it passes;
+- a job tab still held after 3 minutes is closed and its job opened once more at the end of the queue (not marked
+  seen); held a second time, it is skipped like a page that did not load.
+
 ## The watch and Telegram
 
 While a page is watched, betaU tells romva every minute (`POST /api/upwork/watch`), and once when it stops. A stop you

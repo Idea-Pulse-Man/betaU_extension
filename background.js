@@ -34,6 +34,8 @@ const PUMP_ALARM = 'betaU-pump';
 const PUMP_ONCE_ALARM = 'betaU-pump-once';
 const RELOAD_ALARM = 'betaU-reload';
 const JOB_TAB_TIMEOUT_MS = 90_000;
+/** A job tab held by Cloudflare's check this long is closed, and its job opened once more later (1.6.4). */
+const CLOUDFLARE_WAIT_MS = 3 * 60_000;
 /** The shortest gap between two job tabs (Watch rules can make it longer). */
 const OPEN_GAP_MS = 4_000;
 const SEEN_MAX = 20_000;
@@ -499,6 +501,8 @@ function enqueue(cards) {
 }
 
 async function addToQueue(cards) {
+  // Jobs on the watched page again: Cloudflare's check there has passed (with a new page load).
+  if (cards.length && (await watchState()).watch?.cloudflareAt) await watchedPagePassed();
   const { unmatched = {} } = await local.get({ unmatched: {} });
   const seen = await seenMap();
   const filter = await currentFilter();
@@ -530,13 +534,17 @@ async function pump() {
       if (!watch) return;
       const now = Date.now();
       for (const [tabId, info] of Object.entries(open)) {
-        if (now - info.openedAt > JOB_TAB_TIMEOUT_MS) {
+        if (info.cloudflareAt) {
+          if (now - info.cloudflareAt > CLOUDFLARE_WAIT_MS) await cloudflareGaveUp(Number(tabId));
+        } else if (now - info.openedAt > JOB_TAB_TIMEOUT_MS) {
           await finishJobTab(Number(tabId), new Error('the job page did not finish loading'));
         }
       }
       const fresh = await watchState();
       const { maxTabs, openGapSeconds } = await settings();
       if (!fresh.queue.length || Object.keys(fresh.open).length >= maxTabs) return;
+      // While Cloudflare's check is up, a new tab would only meet it too: the next one opens once it has passed.
+      if (fresh.watch?.cloudflareAt || Object.values(fresh.open).some((o) => o.cloudflareAt)) return;
       const wait = openGapSeconds * 1000 - (Date.now() - lastOpenAt);
       // A long gap (30 s, 1 min, …): an alarm wakes the worker for the next tab, which may sleep meanwhile.
       if (wait > 20_000) {
@@ -548,7 +556,8 @@ async function pump() {
       const tab = await chrome.tabs.create({ url: next.url, active: false, windowId: watch.windowId }).catch(() =>
         chrome.tabs.create({ url: next.url, active: false }),
       );
-      await session.set({ queue: rest, open: { ...fresh.open, [tab.id]: { id: next.id, openedAt: Date.now() } }, lastOpenAt: Date.now() });
+      const info = { id: next.id, title: next.title || '', openedAt: Date.now(), ...(next.cloudflareRetry ? { cloudflareRetry: true } : {}) };
+      await session.set({ queue: rest, open: { ...fresh.open, [tab.id]: info }, lastOpenAt: Date.now() });
     }
   } finally {
     pumping = false;
@@ -564,6 +573,8 @@ async function onJobTabReady(tabId) {
   if (!open[tabId]) return;
   reading.add(tabId);
   try {
+    // Ready after Cloudflare's check (it passed with a new page load): its time counts from now.
+    if (open[tabId].cloudflareAt) await cloudflarePassed(tabId);
     // Give the page a moment to draw the client box and the activity.
     await new Promise((r) => setTimeout(r, 2500));
     const { job, unmatched } = await saveTab(tabId, 'watch');
@@ -578,6 +589,77 @@ async function onJobTabReady(tabId) {
   } finally {
     reading.delete(tabId);
   }
+}
+
+// ------------------------------------------------------------------ Cloudflare's check (1.6.4)
+
+/**
+ * Cloudflare's "Just a moment…" / "Verify you are human" page on a tab of the watch (content.js tells).
+ * It usually passes by itself: betaU waits, opens no new job tab meanwhile, and goes on by itself once
+ * it has passed. Still there after 15 s: the tab comes to the front for you to click its box.
+ */
+async function onCloudflare(tabId, { stuck = false, passed = false } = {}) {
+  const state = await watchState();
+  const watched = state.watch?.tabId === tabId;
+  const info = state.open[tabId];
+  if (!watched && !info) return;
+  const where = watched ? 'the watched page' : `the job page${info.title ? ` “${info.title}”` : ''}`;
+  if (passed) {
+    if (watched) await watchedPagePassed();
+    else await cloudflarePassed(tabId);
+    return;
+  }
+  if (stuck) {
+    await chrome.tabs.update(tabId, { active: true }).catch(() => undefined);
+    await log('error', `Cloudflare's check on ${where} did not pass by itself: click its box on that tab. betaU goes on by itself once it passes.`);
+    return;
+  }
+  if (watched) {
+    if (state.watch.cloudflareAt) return;
+    await session.set({ watch: { ...state.watch, cloudflareAt: Date.now() } });
+  } else {
+    if (info.cloudflareAt) return;
+    await session.set({ open: { ...state.open, [tabId]: { ...info, cloudflareAt: Date.now() } } });
+  }
+  await log('info', `Cloudflare's check on ${where}: waiting for it to pass.`);
+}
+
+/** A job tab's check has passed: the job is read as usual, with the usual time to load. */
+async function cloudflarePassed(tabId) {
+  const state = await watchState();
+  const info = state.open[tabId];
+  if (!info?.cloudflareAt) return;
+  const { cloudflareAt, ...rest } = info;
+  await session.set({ open: { ...state.open, [tabId]: { ...rest, openedAt: Date.now() } } });
+  await log('info', `Cloudflare's check passed (${Math.round((Date.now() - cloudflareAt) / 1000)} s): reading the job.`);
+}
+
+/** The watched page's check has passed: its jobs are read, and job tabs open again. */
+async function watchedPagePassed() {
+  const { watch } = await watchState();
+  if (!watch?.cloudflareAt) return;
+  const { cloudflareAt, ...rest } = watch;
+  await session.set({ watch: rest });
+  await log('info', `Cloudflare's check on the watched page passed (${Math.round((Date.now() - cloudflareAt) / 1000)} s): going on.`);
+  setTimeout(() => void collect(), 2000);
+  void pump();
+}
+
+/** A job tab Cloudflare held too long: closed, and its job opened once more at the end of the queue (not marked seen). */
+async function cloudflareGaveUp(tabId) {
+  const state = await watchState();
+  const info = state.open[tabId];
+  if (!info) return;
+  if (info.cloudflareRetry) {
+    await finishJobTab(tabId, new Error(`Cloudflare's check did not pass in ${CLOUDFLARE_WAIT_MS / 60_000} min, twice`));
+    return;
+  }
+  const open = { ...state.open };
+  delete open[tabId];
+  const queue = [...state.queue.filter((q) => q.id !== info.id), { id: info.id, url: P.jobUrl(info.id), title: info.title || '', cloudflareRetry: true }];
+  await session.set({ open, queue });
+  chrome.tabs.remove(tabId).catch(() => undefined);
+  await log('error', `Cloudflare's check did not pass in ${CLOUDFLARE_WAIT_MS / 60_000} min: ${info.title || info.id} is opened once more later.`, { url: P.jobUrl(info.id) });
 }
 
 async function finishJobTab(tabId, error, unmatched = false) {
@@ -621,6 +703,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return false;
     case 'betaU:job-ready':
       if (sender.tab?.id) void onJobTabReady(sender.tab.id);
+      return false;
+    case 'betaU:cloudflare':
+      if (sender.tab?.id) void onCloudflare(sender.tab.id, message);
       return false;
     case 'betaU:sign-in':
       return reply(signIn(message));
