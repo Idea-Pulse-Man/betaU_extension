@@ -102,7 +102,8 @@ const TAB_CHOICES = [1, 2, 3, 4, 5];
 /** Seconds between two jobs; 4 is the shortest ("At once"). */
 const GAP_CHOICES = [4, 10, 30, 60, 120, 300];
 const OPEN_IN = [['preview', 'Preview (no tab)'], ['tab', 'New tab']];
-const METHODS = [['page', 'Whole page'], ['soft', 'Search box ( / )'], ['api', 'Upwork API']];
+// 2.0.0: "Upwork API" is a watch of its own (its panel), not a page's refresh method.
+const METHODS = [['page', 'Whole page'], ['soft', 'Search box ( / )']];
 const OPEN_IN_HELP = {
   preview: 'betaU clicks the job’s card on the page, reads the full job from the preview Upwork opens (details, client, reviews), saves it and closes the preview. No job tab. A preview that does not open: that job is read in a new tab.',
   tab: 'Each job opens in its own tab, is read and saved, then the tab is closed.',
@@ -110,18 +111,45 @@ const OPEN_IN_HELP = {
 const METHOD_HELP = {
   page: 'The page is reloaded, as when you press F5.',
   soft: 'betaU writes “/” (next time “\\”) at the end of the page’s search box and presses Enter: Upwork searches again without a reload. The Find Work feed has no search box, so it is reloaded.',
-  api: 'No reload: betaU sends the page’s own Upwork search again from its tab (https://www.upwork.com/api/graphql/v1?alias=userJobSearch, signed in as the page is) and reads each new job by Upwork’s own job-details request: no preview, no job tab, the client’s whole history in one answer. betaU learns both requests from the page: the first check searches once by the search box, and the first job is read in its preview. When the API does not work (signed out, Cloudflare’s check), that check or that job goes the page’s way.',
 };
 const gapName = (s) => (s <= 4 ? 'At once' : s < 60 ? `${s} s` : s % 60 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${s / 60} min`);
 
-/** The rules in a few words: "Preview · refresh 10 min · whole page · next job 1 min". */
+/** The rules in a few words: "Preview · refresh 10 min · whole page · next job 1 min", or "Upwork API · check 5 min · next job 30 s". */
 function rulesSay(r) {
+  if (r.refreshMethod === 'api') return ['Upwork API', `check ${r.reloadMinutes} min`, `next job ${gapName(r.openGapSeconds).toLowerCase()}`].join(' · ');
   return [
     r.openIn === 'preview' ? 'Preview' : `New tab${r.maxTabs > 1 ? ` ×${r.maxTabs}` : ''}`,
-    `${r.refreshMethod === 'api' ? 'check' : 'refresh'} ${r.reloadMinutes} min`,
-    r.refreshMethod === 'api' ? 'Upwork API' : r.refreshMethod === 'soft' ? 'search box' : 'whole page',
+    `refresh ${r.reloadMinutes} min`,
+    r.refreshMethod === 'soft' ? 'search box' : 'whole page',
     `next job ${gapName(r.openGapSeconds).toLowerCase()}`,
   ].join(' · ');
+}
+
+/** The "Open the next job every" row (both kinds of watch). */
+function gapRule(r, label, onChange, help = 'A slower refresh and a longer gap are gentler on Upwork.') {
+  return el(
+    'div',
+    { class: 'rule' },
+    el('div', { class: 'fp-label' }, label),
+    el('div', { class: 'row' }, el('div', { class: 'grow' }, segments(GAP_CHOICES.map((v) => [v, gapName(v)]), r.openGapSeconds, (v) => onChange({ openGapSeconds: v }))), other(r.openGapSeconds, GAP_CHOICES, { min: 4, max: 600, unit: 's', label: 'Next job every, seconds' }, (v) => onChange({ openGapSeconds: v }))),
+    el('p', { class: 'fp-help' }, help),
+  );
+}
+
+/** A "Watch by Upwork API"'s rules (2.0.0): how often it checks, and the gap between two jobs. Nothing about the page: it is not refreshed. */
+function apiRulesEditor(r, onChange) {
+  return el(
+    'div',
+    { class: 'rules' },
+    el(
+      'div',
+      { class: 'rule' },
+      el('div', { class: 'fp-label' }, 'Check for new jobs every'),
+      el('div', { class: 'row' }, el('div', { class: 'grow' }, segments(RELOAD_CHOICES.map((v) => [v, `${v} min`]), r.reloadMinutes, (v) => onChange({ reloadMinutes: v }))), other(r.reloadMinutes, RELOAD_CHOICES, { min: 2, max: 240, unit: 'min', label: 'Check every, minutes' }, (v) => onChange({ reloadMinutes: v }))),
+      el('p', { class: 'fp-help' }, 'betaU sends the page’s own search again from its tab; the page is not reloaded.'),
+    ),
+    gapRule(r, 'Read the next job every', onChange, 'A slower check and a longer gap are gentler on Upwork.'),
+  );
 }
 
 function segments(choices, chosen, onPick) {
@@ -155,18 +183,12 @@ function rulesEditor(r, onChange) {
     el(
       'div',
       { class: 'rule' },
-      el('div', { class: 'fp-label' }, r.refreshMethod === 'api' ? 'Check for new jobs every' : 'Refresh the page every'),
+      el('div', { class: 'fp-label' }, 'Refresh the page every'),
       el('div', { class: 'row' }, el('div', { class: 'grow' }, segments(RELOAD_CHOICES.map((v) => [v, `${v} min`]), r.reloadMinutes, (v) => onChange({ reloadMinutes: v }))), other(r.reloadMinutes, RELOAD_CHOICES, { min: 2, max: 240, unit: 'min', label: 'Refresh every, minutes' }, (v) => onChange({ reloadMinutes: v }))),
     ),
-    el('div', { class: 'rule' }, el('div', { class: 'fp-label' }, 'Refresh method'), segments(METHODS, r.refreshMethod, (v) => onChange({ refreshMethod: v })), el('p', { class: 'fp-help' }, METHOD_HELP[r.refreshMethod])),
+    el('div', { class: 'rule' }, el('div', { class: 'fp-label' }, 'Refresh method'), segments(METHODS, r.refreshMethod, (v) => onChange({ refreshMethod: v })), el('p', { class: 'fp-help' }, METHOD_HELP[r.refreshMethod] || '')),
     preview ? null : el('div', { class: 'rule' }, el('div', { class: 'fp-label' }, 'Job tabs open at once'), segments(TAB_CHOICES.map((v) => [v, String(v)]), r.maxTabs, (v) => onChange({ maxTabs: v }))),
-    el(
-      'div',
-      { class: 'rule' },
-      el('div', { class: 'fp-label' }, preview ? 'Open the next job every' : 'Open the next job tab every'),
-      el('div', { class: 'row' }, el('div', { class: 'grow' }, segments(GAP_CHOICES.map((v) => [v, gapName(v)]), r.openGapSeconds, (v) => onChange({ openGapSeconds: v }))), other(r.openGapSeconds, GAP_CHOICES, { min: 4, max: 600, unit: 's', label: 'Next job every, seconds' }, (v) => onChange({ openGapSeconds: v }))),
-      el('p', { class: 'fp-help' }, 'A slower refresh and a longer gap are gentler on Upwork.'),
-    ),
+    gapRule(r, preview ? 'Open the next job every' : 'Open the next job tab every', onChange),
   );
 }
 
@@ -216,11 +238,13 @@ function drawWatches(watches) {
   box.replaceChildren(
     ...watches.map((w) => {
       const state = w.cloudflare ? ['warn', 'Waiting for Cloudflare’s check on that page'] : w.previewing ? ['busy', `Reading: ${w.previewing}`] : w.queued || w.opened ? ['busy', `${w.queued} job${w.queued === 1 ? '' : 's'} to read`] : ['ok', `Up to date · next ${w.api ? 'check' : 'refresh'} ${w.nextRefreshAt ? inMinutes(w.nextRefreshAt) : 'soon'}`];
-      const rules = el('details', { class: 'watch-rules' }, el('summary', {}, el('span', { class: 'fp-chev' }, '▾'), el('b', {}, 'Watch rules'), el('span', { class: 'muted small' }, rulesSay(w.rules))), rulesEditor(w.rules, async (changes) => {
+      const isApi = w.mode === 'api';
+      const save = async (changes) => {
         const result = await send({ type: 'betaU:watch-rules', tabId: w.tabId, rules: changes });
         if (result?.ok === false) alert(result.error);
         await render();
-      }));
+      };
+      const rules = el('details', { class: 'watch-rules' }, el('summary', {}, el('span', { class: 'fp-chev' }, '▾'), el('b', {}, 'Watch rules'), el('span', { class: 'muted small' }, rulesSay(w.rules))), isApi ? apiRulesEditor(w.rules, save) : rulesEditor(w.rules, save));
       rules.open = openRules.has(w.tabId);
       rules.addEventListener('toggle', () => (rules.open ? openRules.add(w.tabId) : openRules.delete(w.tabId)));
       const stop = el('button', { class: 'ghost small danger', onclick: async () => {
@@ -236,6 +260,7 @@ function drawWatches(watches) {
           { class: 'watch-head' },
           el('span', { class: 'dot', title: state[1] }),
           el('div', { class: 'grow' }, el('a', { href: w.url, class: 'watch-name', title: 'Go to this tab', onclick: (e) => { e.preventDefault(); void goToTab(w.tabId); } }, w.label), el('div', { class: 'muted small ellipsis', title: w.url }, w.url.replace('https://www.upwork.com', ''))),
+          el('span', { class: `chip${isApi ? ' chip-accent' : ''}`, title: isApi ? 'Watched by Upwork API: the page is not refreshed' : 'Watched as a page: refreshed and read on the page' }, isApi ? 'Upwork API' : 'Page'),
           el('button', { class: 'ghost small', onclick: () => goToTab(w.tabId) }, 'Go to tab'),
           stop,
         ),
@@ -268,25 +293,33 @@ function apiLine(a) {
   );
 }
 
-/** The Upwork search and Find Work tabs open in Chrome that are not watched: Watch next to each. */
+/**
+ * The Upwork search and Find Work tabs open in Chrome that are not watched: Watch next to each in
+ * "Pick a page to watch", Watch by API next to each in "Watch by Upwork API" (2.0.0).
+ */
 async function drawPages(watches) {
   const watched = new Set(watches.map((w) => w.tabId));
   const tabs = (await chrome.tabs.query({ url: 'https://www.upwork.com/*' }).catch(() => []))
     .filter((t) => t.id && LIST_PAGE.test(t.url || '') && !JOB_ID.test(t.url || '') && !watched.has(t.id))
     .sort((a, b) => (b.lastAccessed ?? 0) - (a.lastAccessed ?? 0));
-  const list = $('pages');
+  drawPageList($('pages'), tabs, watches, 'page');
+  drawPageList($('api-pages'), tabs, watches, 'api');
+}
+
+function drawPageList(list, tabs, watches, mode) {
   if (!tabs.length) {
     list.replaceChildren(el('li', { class: 'muted small empty-row' }, 'No Upwork search or Find Work page is open in Chrome.'));
     return;
   }
   const full = watches.length >= status.maxWatches;
+  const label = mode === 'api' ? 'Watch by API' : 'Watch';
   list.replaceChildren(
     ...tabs.map((t) => {
-      const watch = el('button', { class: 'small', disabled: full || undefined, title: full ? `Up to ${status.maxWatches} pages at once` : 'Watch this page' }, 'Watch');
+      const watch = el('button', { class: 'small', disabled: full || undefined, title: full ? `Up to ${status.maxWatches} pages at once` : mode === 'api' ? 'Watch this page by Upwork API (no reload)' : 'Watch this page' }, label);
       watch.addEventListener('click', async () => {
         watch.disabled = true;
         watch.textContent = 'Starting…';
-        const result = await send({ type: 'betaU:watch-start', tabId: t.id });
+        const result = await send({ type: 'betaU:watch-start', tabId: t.id, mode });
         if (result?.ok === false) alert(result.error);
         await render();
       });
@@ -371,6 +404,18 @@ function drawDefaults(s) {
   $('defaults-rules').replaceChildren(
     rulesEditor(s, async (changes) => {
       await send({ type: 'betaU:settings', settings: changes });
+      await render();
+    }),
+  );
+  // 2.0.0: a new API watch's rules, kept as apiReloadMinutes / apiOpenGapSeconds.
+  const api = { refreshMethod: 'api', reloadMinutes: s.apiReloadMinutes, openGapSeconds: s.apiOpenGapSeconds };
+  $('api-defaults-say').textContent = rulesSay(api);
+  $('api-defaults-rules').replaceChildren(
+    apiRulesEditor(api, async (changes) => {
+      const out = {};
+      if ('reloadMinutes' in changes) out.apiReloadMinutes = changes.reloadMinutes;
+      if ('openGapSeconds' in changes) out.apiOpenGapSeconds = changes.openGapSeconds;
+      await send({ type: 'betaU:settings', settings: out });
       await render();
     }),
   );

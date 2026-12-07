@@ -11,11 +11,12 @@
  * (1.7.1); the jobs that match are read one by one, in the page's preview (1.7.0, no job tab)
  * or in new tabs, and saved (background.js saveTab); the page is refreshed every few minutes.
  *
- * 1.9.0, refresh method "Upwork API" (gql.js): the page's own search request is sent again from its
- * tab instead of a reload, and each new job is read by its details request (no preview, no tab).
- * When that does not work, the page's own way is used for that job (or that refresh).
+ * "Upwork API" (gql.js; 1.9.0 a refresh method, 2.0.0 a watch of its own, mode 'api'): the page's own
+ * search request is sent again from its tab instead of a reload, and each new job is read by its
+ * details request (no preview, no tab). When that does not work, the page's own way is used for that
+ * job (or that check).
  *
- * session `watches`: { [tabId]: { tabId, windowId, url, startedAt, saved, failed, unmatched,
+ * session `watches`: { [tabId]: { tabId, windowId, url, mode?, startedAt, saved, failed, unmatched,
  *   rules, queue: [{ id, url, title, inTab?, api?, uid?, data?, apiFailed? }], open: { [jobTabId]:
  *   { id, title, openedAt, cloudflareAt?, cloudflareRetry? } }, lastOpenAt, previewing: { id,
  *   title, startedAt, api?, waitCard? } | null, cloudflareAt?, apiCheckedAt?, apiMissingSaid?,
@@ -57,15 +58,27 @@ async function ownerOfJobTab(jobTabId) {
   return null;
 }
 
-/** A page's rules: its own, over the defaults (the dashboard's "Rules for new pages"), cleaned. */
-async function rulesOf(w) {
+/**
+ * 2.0.0: a "Watch by Upwork API" (its own panel on the dashboard) or a page watch. A watch from
+ * before 2.0.0 whose refresh method was "Upwork API" is an API watch.
+ */
+const isApiWatch = (w) => Boolean(w) && (w.mode === 'api' || (!w.mode && w.rules?.refreshMethod === 'api'));
+
+/**
+ * A watch's rules: its own, over the defaults (the dashboard's "Rules for new page watches", or
+ * "Rules for new API watches"), cleaned. `mode` for a watch not made yet. An API watch: refreshed
+ * by the API, and a job the API cannot read goes the page's way (its preview, then a tab).
+ */
+async function rulesOf(w, mode = null) {
   const d = await settings();
-  const r = { ...d, ...(w?.rules || {}) };
+  const api = mode ? mode === 'api' : isApiWatch(w);
+  const base = api ? { ...d, reloadMinutes: d.apiReloadMinutes, openGapSeconds: d.apiOpenGapSeconds } : d;
+  const r = { ...base, ...(w?.rules || {}) };
   return {
-    openIn: r.openIn === 'tab' ? 'tab' : 'preview',
+    openIn: !api && r.openIn === 'tab' ? 'tab' : 'preview',
     reloadMinutes: Math.min(240, Math.max(2, Math.round(Number(r.reloadMinutes)) || 10)),
-    refreshMethod: ['soft', 'api'].includes(r.refreshMethod) ? r.refreshMethod : 'page',
-    maxTabs: Math.min(5, Math.max(1, Math.round(Number(r.maxTabs)) || 1)),
+    refreshMethod: api ? 'api' : r.refreshMethod === 'soft' ? 'soft' : 'page',
+    maxTabs: api ? 1 : Math.min(5, Math.max(1, Math.round(Number(r.maxTabs)) || 1)),
     openGapSeconds: Math.min(600, Math.max(OPEN_GAP_MS / 1000, Math.round(Number(r.openGapSeconds)) || OPEN_GAP_MS / 1000)),
   };
 }
@@ -97,8 +110,12 @@ function pageLabel(url) {
 
 // ------------------------------------------------------------------ starting and stopping
 
-/** Starts watching the Upwork search or Find Work page on this tab (the page already watched: nothing). */
-async function startWatch(tabId) {
+/**
+ * Starts watching the Upwork search or Find Work page on this tab (the page already watched: nothing).
+ * `mode` 'api' (2.0.0, "Watch by Upwork API"): the tab is not refreshed; betaU sends its search again.
+ */
+async function startWatch(tabId, mode = 'page') {
+  const api = mode === 'api';
   const tab = await chrome.tabs.get(tabId);
   const url = tab.pendingUrl || tab.url || '';
   if (!/^https:\/\/www\.upwork\.com\//.test(url)) throw new Error('Open an Upwork search or Find Work page first.');
@@ -108,8 +125,8 @@ async function startWatch(tabId) {
   await syncSeenFromServer();
   // The token may just have been refused.
   if (!(await signedIn())) throw new Error('Signed out. Paste a new token.');
-  const rules = await rulesOf(null);
-  const watch = { tabId, windowId: tab.windowId, url, startedAt: Date.now(), saved: 0, failed: 0, unmatched: 0, rules, queue: [], open: {}, lastOpenAt: 0, previewing: null };
+  const rules = await rulesOf(null, mode);
+  const watch = { tabId, windowId: tab.windowId, url, mode: api ? 'api' : 'page', startedAt: Date.now(), saved: 0, failed: 0, unmatched: 0, rules, queue: [], open: {}, lastOpenAt: 0, previewing: null };
   const added = await mutate((ws) => {
     if (ws[tabId]) return false;
     ws[tabId] = watch;
@@ -120,11 +137,15 @@ async function startWatch(tabId) {
   await chrome.alarms.create(`${WATCH_RELOAD}${tabId}`, { periodInMinutes: rules.reloadMinutes });
   await chrome.alarms.create(PUMP_ALARM, { periodInMinutes: 1 });
   const filters = F.summary(await currentFilter());
-  const how = rules.refreshMethod === 'api' ? 'Upwork API: the page’s own search and each job’s details' : rules.openIn === 'preview' ? 'each job read in its preview' : 'each job read in a new tab';
-  await log('info', `Watching ${pageLabel(url)} (${rules.refreshMethod === 'api' ? 'check' : 'refresh'} every ${rules.reloadMinutes} min, ${how}). ${filters.length ? `Filters: ${filters.join(', ')}.` : 'No filters: every new job.'}`, { url });
+  const how = api
+    ? `by Upwork API: check every ${rules.reloadMinutes} min, no reload, each job by its details request`
+    : `refresh every ${rules.reloadMinutes} min by ${rules.refreshMethod === 'soft' ? 'the search box' : 'reloading'}, ${rules.openIn === 'preview' ? 'each job read in its preview' : 'each job read in a new tab'}`;
+  await log('info', `Watching ${pageLabel(url)} (${how}). ${filters.length ? `Filters: ${filters.join(', ')}.` : 'No filters: every new job.'}`, { url });
   void watchBeat(true);
   tellPage(tabId, true);
-  await collect(tabId);
+  // An API watch looks by the API at once (the page's own cards come with the search it sends).
+  if (api) await apiRefresh(tabId).catch((error) => log('error', `Upwork API: the first check did not work (${error.message}).`, { url }));
+  else await collect(tabId);
   return { already: false };
 }
 
@@ -202,7 +223,7 @@ async function saveFilter(filter) {
 async function setWatchRules(tabId, changes) {
   const before = await getWatch(tabId);
   if (!before) throw new Error('That page is not watched any more.');
-  const rules = await rulesOf({ rules: { ...before.rules, ...changes } });
+  const rules = await rulesOf({ ...before, rules: { ...before.rules, ...changes } });
   await mutate((ws) => {
     if (ws[tabId]) ws[tabId].rules = rules;
   });
@@ -227,6 +248,7 @@ async function watchesForDashboard() {
       url: w.url,
       label: pageLabel(w.url),
       title: tab?.title || '',
+      mode: isApiWatch(w) ? 'api' : 'page',
       startedAt: w.startedAt,
       saved: w.saved,
       failed: w.failed,
@@ -1112,7 +1134,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     case 'betaU:watch-status':
       return reply(getWatch(fromTab).then((w) => ({ watching: Boolean(w) })));
     case 'betaU:watch-start':
-      return reply(startWatch(Number(message.tabId)).then((r) => ({ ok: true, ...r })));
+      return reply(startWatch(Number(message.tabId), message.mode === 'api' ? 'api' : 'page').then((r) => ({ ok: true, ...r })));
     case 'betaU:watch-stop':
       return reply((message.tabId ? stopOneWatch(Number(message.tabId), 'stopped from the dashboard') : stopWatch('stopped from the dashboard')).then(() => ({ ok: true })));
     case 'betaU:watch-rules':

@@ -63,18 +63,34 @@ const session = {
   set: (values) => chrome.storage.session.set(values),
 };
 
+/** 2.0.0: the rules a new "Watch by Upwork API" starts with (its own panel, apart from page watches). */
+const API_DEFAULTS = { apiReloadMinutes: 5, apiOpenGapSeconds: 30 };
+
 async function settings() {
-  const s = await local.get(DEFAULTS);
+  const s = await local.get({ ...DEFAULTS, apiReloadMinutes: null, apiOpenGapSeconds: null });
+  // Before 2.0.0 "Upwork API" was a refresh method of a page's rules: its minutes become the API watch's own.
+  if (s.refreshMethod === 'api') {
+    const moved = {
+      refreshMethod: 'soft',
+      apiReloadMinutes: s.apiReloadMinutes ?? s.reloadMinutes,
+      apiOpenGapSeconds: s.apiOpenGapSeconds ?? s.openGapSeconds,
+    };
+    await local.set(moved);
+    Object.assign(s, moved);
+  }
   return {
     server: String(s.server || DEFAULTS.server).replace(/\/+$/, ''),
     maxTabs: Math.min(5, Math.max(1, Number(s.maxTabs) || 1)),
     reloadMinutes: Math.min(240, Math.max(2, Number(s.reloadMinutes) || 10)),
     // Watch rules (1.6.2): seconds between opening two job tabs, and how the watched page is refreshed.
     openGapSeconds: Math.min(600, Math.max(OPEN_GAP_MS / 1000, Math.round(Number(s.openGapSeconds)) || OPEN_GAP_MS / 1000)),
-    // 1.9.0: 'api' sends the page's own Upwork search again (gql.js) instead of reloading it.
-    refreshMethod: ['soft', 'api'].includes(s.refreshMethod) ? s.refreshMethod : 'page',
+    // A page watch: 'page' reloads it, 'soft' searches again by its search box (2.0.0: "Upwork API" is a watch of its own).
+    refreshMethod: s.refreshMethod === 'soft' ? 'soft' : 'page',
     // 1.7.0: read each job in its preview on the watched page (the user's choice), or in a new tab.
     openIn: s.openIn === 'tab' ? 'tab' : 'preview',
+    // 2.0.0: a new "Watch by Upwork API": check every … min, the next job every … s.
+    apiReloadMinutes: Math.min(240, Math.max(2, Math.round(Number(s.apiReloadMinutes)) || API_DEFAULTS.apiReloadMinutes)),
+    apiOpenGapSeconds: Math.min(600, Math.max(OPEN_GAP_MS / 1000, Math.round(Number(s.apiOpenGapSeconds)) || API_DEFAULTS.apiOpenGapSeconds)),
   };
 }
 
