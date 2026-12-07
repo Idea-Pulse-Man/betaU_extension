@@ -288,6 +288,49 @@ async function readJobFromApi(tabId, entry) {
   return { job, reviewsMissing: hadReviews && !d.reviews };
 }
 
+// ------------------------------------------------------------------ the page's own sign-in (2.0.4)
+
+/*
+ * The page sends its search (userJobSearch) and a job in full (jobAuthDetails) where gql-hook.js
+ * cannot see them, and with a sign-in it does not show its scripts: the tokens the page shows
+ * (oauth2_global_js_token …) are refused those ("not enough oauth2 permissions/scopes", live test
+ * 2026-12-07). Chrome's own record of each request has it: the Authorization (and tenant) the page
+ * sent, noted by request name in this session's memory only (session `gqlAuth`: { [alias]: { auth,
+ * tenant, at } }), never on disk. betaU's own requests carry x-betau and are not noted.
+ */
+const AUTH_MAX = 40;
+let authLock = Promise.resolve();
+function noteAuth(alias, auth, tenant) {
+  authLock = authLock
+    .then(async () => {
+      const { gqlAuth = {} } = await session.get({ gqlAuth: {} });
+      gqlAuth[alias] = { auth, tenant: tenant || null, at: Date.now() };
+      const keys = Object.keys(gqlAuth).sort((a, b) => gqlAuth[b].at - gqlAuth[a].at);
+      for (const key of keys.slice(AUTH_MAX)) delete gqlAuth[key];
+      await session.set({ gqlAuth });
+    })
+    .catch(() => undefined);
+}
+
+chrome.webRequest.onBeforeSendHeaders.addListener(
+  (d) => {
+    const h = {};
+    for (const x of d.requestHeaders || []) h[x.name.toLowerCase()] = x.value;
+    if (!h.authorization || h['x-betau']) return;
+    const alias = U.aliasOf(d.url);
+    if (alias) noteAuth(alias, h.authorization, h['x-upwork-api-tenantid']);
+  },
+  { urls: ['https://www.upwork.com/api/graphql/*'] },
+  ['requestHeaders', 'extraHeaders'],
+);
+
+/** The page's own sign-ins, the ones its `aliases` requests used first: [{ label, auth, tenant }]. */
+async function pageSignIns(aliases) {
+  const { gqlAuth = {} } = await session.get({ gqlAuth: {} });
+  const names = [...aliases.filter((a) => gqlAuth[a]), ...Object.keys(gqlAuth).filter((a) => !aliases.includes(a)).sort((a, b) => gqlAuth[b].at - gqlAuth[a].at)];
+  return names.map((alias) => ({ label: `the page’s own ${alias} sign-in`, auth: gqlAuth[alias].auth, tenant: gqlAuth[alias].tenant }));
+}
+
 // ------------------------------------------------------------------ "Test Upwork API" (2.0.2)
 
 /**
@@ -297,7 +340,7 @@ async function readJobFromApi(tabId, entry) {
  * tried first. Gives { status, json?, used?, tries: [{ label, status, errors? }], cloudflare? }:
  * the names of the sign-ins only, never a token.
  */
-async function upworkCallInPage({ alias, body, want, prefer }) {
+async function upworkCallInPage({ alias, body, want, prefer, own = [] }) {
   const records = Object.values((window[Symbol.for('betaU.gql')] || {}).records || {});
   const cookie = (name) => (document.cookie.match(new RegExp(`(?:^|;\\s*)${name}=([^;]+)`)) || [])[1];
   const tenantCookie = cookie('current_organization_uid');
@@ -308,6 +351,8 @@ async function upworkCallInPage({ alias, body, want, prefer }) {
     known.add(auth);
     signIns.push({ label, auth, tenant });
   };
+  // 2.0.4: the sign-ins the page itself sent (Chrome's record of its requests) first.
+  for (const s of own) add(s.label, s.auth, s.tenant);
   for (const r of records.filter((x) => x && x.headers).sort((a, b) => b.at - a.at)) {
     const h = Object.fromEntries(Object.entries(r.headers).map(([k, v]) => [k.toLowerCase(), v]));
     add(`the page’s ${r.alias} request`, h.authorization, h['x-upwork-api-tenantid']);
@@ -321,7 +366,8 @@ async function upworkCallInPage({ alias, body, want, prefer }) {
   signIns.sort((a, b) => (b.label === prefer) - (a.label === prefer));
   const tries = [];
   for (const s of signIns) {
-    const headers = { 'content-type': 'application/json', accept: '*/*', 'x-upwork-accept-language': 'en-US', authorization: s.auth };
+    // x-betau: betaU's own request, not noted as the page's sign-in (gql.js noteAuth).
+    const headers = { 'content-type': 'application/json', accept: '*/*', 'x-upwork-accept-language': 'en-US', 'x-betau': '1', authorization: s.auth };
     if (s.tenant || tenantCookie) headers['x-upwork-api-tenantid'] = s.tenant || decodeURIComponent(tenantCookie);
     try {
       const res = await fetch(`https://www.upwork.com/api/graphql/v1?alias=${encodeURIComponent(alias)}`, { method: 'POST', headers, body: JSON.stringify(body), credentials: 'include' });
@@ -373,7 +419,9 @@ async function apiTest(tabId) {
   const at = Date.now();
   const { variables, guessed, ignored } = U.searchVariablesFromUrl(tab.url);
   const result = { at, page: tab.url, guessed, ignored };
-  const s = await upworkCall(tabId, { alias: Q.SEARCH.alias, body: { query: Q.SEARCH.query, variables }, want: 'search.universalSearchNuxt.userJobSearchV1' });
+  const { gqlAuth = {} } = await session.get({ gqlAuth: {} });
+  result.pageSignIns = Object.keys(gqlAuth);
+  const s = await upworkCall(tabId, { alias: Q.SEARCH.alias, body: { query: Q.SEARCH.query, variables }, want: 'search.universalSearchNuxt.userJobSearchV1', own: await pageSignIns([Q.SEARCH.alias, Q.DETAILS.alias]) });
   const jobs = s.json ? U.searchJobsFrom(s.json) : [];
   const total = s.json?.data?.search?.universalSearchNuxt?.userJobSearchV1?.paging?.total ?? null;
   result.search = { ok: Boolean(s.json), used: s.used || null, tries: s.tries, cloudflare: Boolean(s.cloudflare), error: s.error || null, jobs: jobs.length, total, first: jobs[0] ? { id: jobs[0].upworkId, title: jobs[0].title } : null };
@@ -385,8 +433,8 @@ async function apiTest(tabId) {
     result.fromCards = Boolean(first);
   }
   if (first) {
-    const d = await upworkCall(tabId, { alias: Q.DETAILS.alias, body: { query: Q.DETAILS.query, variables: { id: first.upworkId, isFreelancerOrAgency: true, isLoggedIn: true } }, want: 'jobAuthDetails.opening', prefer: s.used });
-    const a = await upworkCall(tabId, { alias: Q.ACTIVITY.alias, body: { query: Q.ACTIVITY.query, variables: { id: first.upworkId } }, want: 'jobPubDetails', prefer: s.used });
+    const d = await upworkCall(tabId, { alias: Q.DETAILS.alias, body: { query: Q.DETAILS.query, variables: { id: first.upworkId, isFreelancerOrAgency: true, isLoggedIn: true } }, want: 'jobAuthDetails.opening', prefer: s.used, own: await pageSignIns([Q.DETAILS.alias, Q.SEARCH.alias]) });
+    const a = await upworkCall(tabId, { alias: Q.ACTIVITY.alias, body: { query: Q.ACTIVITY.query, variables: { id: first.upworkId } }, want: 'jobPubDetails', prefer: s.used, own: await pageSignIns([Q.ACTIVITY.alias, Q.DETAILS.alias, Q.SEARCH.alias]) });
     const details = d.json ? U.detailsFrom(d.json) : null;
     const activity = a.json?.data?.jobPubDetails?.opening?.clientActivity || null;
     const job = P.merge(details?.job || {}, first);

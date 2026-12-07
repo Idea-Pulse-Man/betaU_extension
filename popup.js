@@ -648,6 +648,11 @@ function drawApiTest(r) {
     el('div', { class: 'muted small' }, `Tested ${time(r.at)} on ${pageLabel(r.page)}`),
     line(s.ok, 'Search:', s.ok ? `${s.jobs} jobs (of ${s.total ?? '?'} Upwork has), signed in by ${s.used}.` : s.cloudflare ? 'Cloudflare’s check is on that tab: pass it, then test again.' : s.error || 'Upwork gave no jobs.', s.ok ? null : tries(s.tries) || 'No sign-in found in that tab: reload it once, then test again.'),
   ];
+  // 2.0.4: the page's own sign-in is noted when the page searches (and opens a preview) after betaU started.
+  const seen = r.pageSignIns || [];
+  if (!s.ok && !seen.includes('userJobSearch')) {
+    rows.push(el('div', { class: 'muted small' }, 'betaU has not seen that page send its own search yet (it notes the page’s own sign-in then): reload the Upwork search page, open one job’s preview there and close it, then test again.'));
+  }
   if (r.guessed?.length) rows.push(el('div', { class: 'muted small' }, `Upwork filters sent by their facet names (to check): ${r.guessed.join(', ')}.`));
   if (r.ignored?.length) rows.push(el('div', { class: 'muted small' }, `Not sent (betaU’s filters still check them): ${r.ignored.join(', ')}.`));
   const d = r.details;

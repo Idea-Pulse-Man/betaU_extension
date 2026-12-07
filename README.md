@@ -274,7 +274,7 @@ settings (`searchVariablesFromUrl`: `amount`, `category2_uid`, `subcategory2_uid
 Upwork's facet names and listed as "to check"), then the newest job in full and its activity (interviewing, invites;
 Upwork refuses that one for some jobs). Each is tried with every sign-in the tab has (the page's recorded requests, then
 its token cookies) until Upwork answers; the result shows which one worked (never the token), how many jobs, and which
-of the 33 details came. Nothing is saved to romva and no job is marked seen; the result is kept in `apiTest` and logged.
+of the 33 details came. Nothing is saved to romva and no job is marked seen; the result is kept in `apiTest` and logged. 2.0.3: the search asks no `facets` (Upwork refuses them to the page's tokens). 2.0.4: the tokens a page shows its scripts (`oauth2_global_js_token` …) are refused the job search and the client's details ("not enough oauth2 permissions/scopes"); the page itself uses another sign-in, which betaU now notes from Chrome's own record of the page's requests (`webRequest`, `extraHeaders`; session memory only, `gqlAuth`) and tries first. betaU's own requests carry `x-betau` and are not noted.
 
 ## Activity: Jobs and Log (1.9.2)
 
