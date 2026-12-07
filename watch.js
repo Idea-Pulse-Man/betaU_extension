@@ -763,6 +763,26 @@ async function apiJob(tabId, info, entry) {
     return;
   }
   if (!error?.fallback) return finishPreview(tabId, info, error, unmatched, false);
+  // 2.0.7: the page's sign-in had expired (an API watch never reloads the page, so it is not renewed by
+  // itself): the page searches once by its search box, which renews it and lets betaU note it, and the
+  // job is read by the API again. Only when that fails too, the page's way (its preview).
+  if (error.expired && !entry.renewed) {
+    const again = await mutate((ws) => {
+      const w = ws[tabId];
+      if (!w || w.previewing?.startedAt !== info.startedAt) return false;
+      w.previewing = null;
+      w.queue = [{ ...entry, renewed: true }, ...w.queue.filter((q) => q.id !== info.id)];
+      // The renewed sign-in needs the page's search first: at least 10 s.
+      w.lastOpenAt = Date.now() + 10_000;
+      return true;
+    });
+    if (!again) return;
+    await track({ id: info.id, state: 'retry', note: 'the page’s Upwork sign-in had expired: renewed by one search on the page, then read by the API again' });
+    await log('info', `Upwork API: the page’s sign-in had expired (${error.message}): the page searches once by its search box to renew it, then ${info.title || info.id} is read again.`, { url: P.jobUrl(info.id) });
+    await refreshPage(tabId, 'soft');
+    await chrome.alarms.create(`${WATCH_PUMP_ONCE}${tabId}`, { when: Date.now() + 15_000 });
+    return;
+  }
   const back = await mutate((ws) => {
     const w = ws[tabId];
     if (!w || w.previewing?.startedAt !== info.startedAt) return null;

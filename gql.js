@@ -167,7 +167,8 @@ function refused(r) {
   if (r.error) return { ok: false, why: r.error };
   if (!tries.length) return { ok: false, missing: true, why: 'no Upwork sign-in of the page noted yet' };
   const said = tries.map((t) => `${t.status || 'no answer'}${t.errors ? ` ${t.errors.slice(0, 80)}` : ''}`);
-  return { ok: false, missing: tries.every((t) => t.status === 401 || t.status === 403), why: `Upwork refused every sign-in (${[...new Set(said)].slice(0, 2).join('; ')})` };
+  // expired (2.0.7): a sign-in that worked is refused now (401): the page renews it when it next searches.
+  return { ok: false, missing: tries.every((t) => t.status === 401 || t.status === 403), expired: tries.some((t) => t.status === 401), why: `Upwork refused every sign-in (${[...new Set(said)].slice(0, 2).join('; ')})` };
 }
 
 const fallback = (message) => Object.assign(new Error(message), { fallback: true });
@@ -190,7 +191,7 @@ async function readJobFromApi(tabId, entry) {
   if (!r.json) {
     const why = refused(r);
     if (why.slow) throw Object.assign(new Error(why.why), { slow: true });
-    throw fallback(why.why);
+    throw Object.assign(fallback(why.why), { expired: Boolean(why.expired || why.missing) });
   }
   await session.set({ apiUsed: r.used });
   const d = U.detailsFrom(r.json);
