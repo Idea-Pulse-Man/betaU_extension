@@ -27,8 +27,6 @@ const Q = self.BetaUQueries;
 
 const GQL_URL = /^https:\/\/www\.upwork\.com\/api\/graphql\//;
 const SAMPLES_MAX = 40;
-/** A details request that failed is not used again until the page makes a new one, or this long. */
-const DETAILS_RETRY_MS = 30 * 60_000;
 /** How many recent jobs' ids are kept to learn a history request by. */
 const REFS_MAX = 12;
 
@@ -139,94 +137,37 @@ async function keepSample(rec, kind, status, json) {
   await local.set({ gqlSamples });
 }
 
-const usable = (rec) => rec && !(rec.brokenAt && Date.now() - rec.brokenAt < DETAILS_RETRY_MS);
-
-/** The job-details request to use now: the one whose answer holds the most (job text, client, history), then the newest. */
-async function detailsRequest() {
-  const all = Object.values((await gqlNotes()).detailsBy).filter(usable);
-  all.sort((a, b) => (b.score || 0) - (a.score || 0) || b.at - a.at);
-  return all[0] || null;
-}
-
-/** That details request failed: not used again until the page makes it anew (a preview read the page's way does), or 30 min. */
-async function detailsBroken(alias) {
-  await withGql((g) => {
-    if (g.detailsBy[alias]) g.detailsBy[alias].brokenAt = Date.now();
-  });
-}
-
 /**
- * In the Upwork tab's own world: the request sent again, signed in as the page is (its cookies,
- * and the headers it sent: the page's newer ones for the same request, its newer XSRF cookie).
- * Refused as signed out: once more with the newest sign-in the page used for any request.
- * { status, json } | { status: 0, error } | { status, cloudflare: true }.
+ * 2.0.6: the watched search page's search, as betaU's own query (lib/upwork-queries.js) with the
+ * settings of the page's address, sent from its tab with the page's own sign-in (noteAuth): first
+ * page, 50 jobs, newest first as the page sorts. { ok, jobs, sort } or { ok: false, why, missing?, slow? }
+ * (missing: no sign-in of the page noted yet: the page searches once by its search box, and its
+ * sign-in is noted then).
  */
-async function replayGql(rec) {
-  const store = window[Symbol.for('betaU.gql')];
-  const records = (store && store.records) || {};
-  const own = records[rec.alias];
-  const headers = { ...(rec.headers || {}) };
-  if (own && own.at > (rec.at || 0)) Object.assign(headers, own.headers || {});
-  for (const name of Object.keys(headers)) {
-    if (/^(content-length|cookie|host|origin|referer|user-agent|accept-encoding|connection)$/i.test(name)) delete headers[name];
-  }
-  const xsrf = (document.cookie.match(/(?:^|;\s*)XSRF-TOKEN=([^;]+)/) || [])[1];
-  if (xsrf) for (const name of Object.keys(headers)) if (/csrf|xsrf/i.test(name)) headers[name] = decodeURIComponent(xsrf);
-  const send = async (h) => {
-    const res = await fetch(rec.url, { method: rec.method || 'POST', headers: h, body: rec.method === 'GET' ? undefined : rec.body, credentials: 'include' });
-    const text = await res.text();
-    let json = null;
-    try {
-      json = JSON.parse(text);
-    } catch {}
-    return { status: res.status, json, cloudflare: !json && /just a moment|cf-chl|challenge-platform|verify you are human/i.test(text.slice(0, 6000)) };
-  };
-  try {
-    let out = await send(headers);
-    if (out.status === 401 || out.status === 403) {
-      const auth = Object.keys(headers).find((k) => /^authorization$/i.test(k));
-      const newest = Object.values(records)
-        .filter((r) => r && r.headers)
-        .sort((a, b) => b.at - a.at)
-        .map((r) => Object.entries(r.headers).find(([k]) => /^authorization$/i.test(k)))
-        .find(Boolean);
-      if (auth && newest && newest[1] !== headers[auth]) out = await send({ ...headers, [auth]: newest[1] });
-    }
-    return out;
-  } catch (error) {
-    return { status: 0, error: String((error && error.message) || error) };
-  }
+async function apiSearch(tabId, pageUrl) {
+  const { variables } = U.searchVariablesFromUrl(pageUrl);
+  const own = await pageSignIns([Q.SEARCH.alias, Q.DETAILS.alias]);
+  if (!own.length) return { ok: false, missing: true, why: 'no Upwork sign-in of the page noted yet' };
+  const r = await upworkCall(tabId, { alias: Q.SEARCH.alias, body: { query: Q.SEARCH.query, variables }, want: 'search.universalSearchNuxt.userJobSearchV1', prefer: await lastSignIn(), own });
+  if (!r.json) return refused(r);
+  await session.set({ apiUsed: r.used });
+  return { ok: true, jobs: U.searchJobsFrom(r.json), sort: variables.requestVariables.sort };
 }
 
-/** The request sent again from this tab: { ok: true, json } or { ok: false, why, expired?, cloudflare? }. */
-async function sendAgain(tabId, rec) {
-  if (!rec || !GQL_URL.test(rec.url || '')) return { ok: false, why: 'not an Upwork API address' };
-  let out;
-  try {
-    [out] = await chrome.scripting.executeScript({ target: { tabId }, world: 'MAIN', func: replayGql, args: [rec] });
-  } catch (error) {
-    return { ok: false, why: `the watched tab could not be used (${error.message})` };
-  }
-  const r = out?.result || {};
-  if (r.cloudflare) return { ok: false, why: 'Cloudflare’s check', cloudflare: true };
-  if (!r.status) return { ok: false, why: r.error || 'no answer' };
-  if (r.status === 401 || r.status === 403) return { ok: false, why: `Upwork answered ${r.status} (the page’s sign-in has expired)`, expired: true };
-  if (r.status === 429) return { ok: false, why: 'Upwork answered 429 (too many requests: slow the watch down)', slow: true };
-  if (r.status < 200 || r.status >= 300) return { ok: false, why: `Upwork answered ${r.status}` };
-  const errors = U.errorsOf(r.json);
-  if (!r.json?.data) return { ok: false, why: errors || 'Upwork’s answer had no data', expired: /auth|token|unauthori|permission|forbidden/i.test(errors) };
-  return { ok: true, json: r.json, errors };
+/** The sign-in that worked last (its name), tried first. */
+async function lastSignIn() {
+  return (await session.get({ apiUsed: null })).apiUsed;
 }
 
-/** The watched page's own search, sent again from its first page: { ok, jobs, sort } or { ok: false, why, missing? }. */
-async function apiSearch(tabId) {
-  const rec = (await gqlNotes()).search[tabId];
-  if (!rec) return { ok: false, missing: true, why: 'the page’s own job search was not seen yet' };
-  const r = await sendAgain(tabId, U.firstPage(rec));
-  if (!r.ok) return r;
-  const jobs = U.searchJobsFrom(r.json);
-  if (!jobs.length && r.errors) return { ok: false, why: r.errors };
-  return { ok: true, jobs, sort: U.sortOf(rec) };
+/** Why Upwork gave nothing: { ok: false, why, slow?, cloudflare?, missing? }. */
+function refused(r) {
+  const tries = r.tries || [];
+  if (r.cloudflare) return { ok: false, cloudflare: true, why: 'Cloudflare’s check' };
+  if (tries.some((t) => t.status === 429)) return { ok: false, slow: true, why: 'Upwork answered 429 (too many requests: slow the watch down)' };
+  if (r.error) return { ok: false, why: r.error };
+  if (!tries.length) return { ok: false, missing: true, why: 'no Upwork sign-in of the page noted yet' };
+  const said = tries.map((t) => `${t.status || 'no answer'}${t.errors ? ` ${t.errors.slice(0, 80)}` : ''}`);
+  return { ok: false, missing: tries.every((t) => t.status === 401 || t.status === 403), why: `Upwork refused every sign-in (${[...new Set(said)].slice(0, 2).join('; ')})` };
 }
 
 const fallback = (message) => Object.assign(new Error(message), { fallback: true });
@@ -235,56 +176,33 @@ const sameTitle = (a, b) => {
   return !a || !b || n(a) === n(b);
 };
 
-/** The client's history for this job, by the page's own history request made for this job's client: [] when it cannot be. */
-async function apiHistory(tabId, detailsJson) {
-  const { history } = await gqlNotes();
-  if (!history?.used) return [];
-  const req = U.swapRefs(history, history.used, U.refsOf(detailsJson));
-  if (!req) return [];
-  const r = await sendAgain(tabId, U.firstPage(req));
-  return r.ok ? U.historyFrom(r.json) : [];
-}
-
 /**
- * One queued job read by Upwork's API (its details request, with its id), as a job tab would give
- * it: romva's fields, the client's box and history for the quick find, betaU's filter extras.
- * `entry`: { id, uid?, title, data? (its search card) }. Throws with `fallback` when the page's
- * way should read it instead.
+ * One queued job read in full by betaU's own job-details query (jobAuthDetails, 2.0.6), with the
+ * page's own sign-in, as a preview would give it: romva's fields, the client's box and history (their
+ * reviews, for their name) for the quick find, betaU's filter extras. Only its id is needed.
+ * `entry`: { id, title, data? (its search card) }. Throws with `fallback` when the page's way
+ * should read it instead (no sign-in works), with `slow` when Upwork asks to slow down.
  */
 async function readJobFromApi(tabId, entry) {
-  const rec = await detailsRequest();
-  if (!rec) throw fallback('no job-details request seen yet');
-  const req = U.swapJobId(rec, { id: entry.id, uid: entry.uid });
-  if (!req) {
-    await detailsBroken(rec.alias);
-    throw fallback('the job-details request has no job id betaU can change');
+  const own = await pageSignIns([Q.DETAILS.alias, Q.SEARCH.alias]);
+  if (!own.length) throw fallback('no Upwork sign-in of the page noted yet');
+  const r = await upworkCall(tabId, { alias: Q.DETAILS.alias, body: { query: Q.DETAILS.query, variables: { id: entry.id, isFreelancerOrAgency: true, isLoggedIn: true } }, want: 'jobAuthDetails.opening', prefer: await lastSignIn(), own });
+  if (!r.json) {
+    const why = refused(r);
+    if (why.slow) throw Object.assign(new Error(why.why), { slow: true });
+    throw fallback(why.why);
   }
-  const r = await sendAgain(tabId, req);
-  if (!r.ok) {
-    // Too many requests: the same job again a minute later, by the API (the page's way would ask Upwork as much).
-    if (r.slow) throw Object.assign(new Error(r.why), { slow: true });
-    // Cloudflare's check: the request is fine, only this time is not.
-    if (!r.cloudflare) await detailsBroken(rec.alias);
-    throw fallback(r.why);
-  }
-  let d = U.detailsFrom(r.json);
-  if (!d || !d.job.title) {
-    await detailsBroken(rec.alias);
-    throw fallback('Upwork’s answer had no job');
-  }
-  if ((d.job.upworkId && d.job.upworkId !== entry.id) || (!d.job.upworkId && !sameTitle(d.job.title, entry.title))) {
-    await detailsBroken(rec.alias);
-    throw fallback(`Upwork answered another job (${d.job.title})`);
-  }
-  // The client's reviews: in the answer, or asked apart as the page does.
+  await session.set({ apiUsed: r.used });
+  const d = U.detailsFrom(r.json);
+  if (!d || !d.job.title) throw fallback('Upwork’s answer had no job');
+  if ((d.job.upworkId && d.job.upworkId !== entry.id) || (!d.job.upworkId && !sameTitle(d.job.title, entry.title))) throw fallback(`Upwork answered another job (${d.job.title})`);
   const card = entry.data || {};
-  const hadReviews = Number(d.job.clientReviews ?? card.clientReviews) > 0;
-  if (!d.reviews && hadReviews) d = U.withHistory(d, await apiHistory(tabId, r.json));
   const job = P.merge(d.job, card);
   job.upworkId = entry.id;
   job.url = P.jobUrl(entry.id);
   if (d.context.about || d.context.reviews) job.context = { about: d.context.about, reviews: d.context.reviews };
   job.extras = { ...(card.extras || {}), ...d.extras };
+  const hadReviews = Number(d.job.clientReviews ?? card.clientReviews) > 0;
   return { job, reviewsMissing: hadReviews && !d.reviews };
 }
 
@@ -482,10 +400,10 @@ async function apiTest(tabId) {
   return result;
 }
 
-/** For the dashboard: what the API way of a watched page has seen. */
-async function apiState(tabId) {
-  const g = await gqlNotes();
-  return { search: Boolean(g.search[tabId]), details: Boolean(await detailsRequest()), history: Boolean(g.history?.used) };
+/** For the dashboard (2.0.6): whether the page's own sign-in is noted, and the one that worked last. */
+async function apiState() {
+  const { gqlAuth = {} } = await session.get({ gqlAuth: {} });
+  return { signIn: Object.keys(gqlAuth).length > 0, used: await lastSignIn() };
 }
 
 chrome.runtime.onMessage.addListener((message, sender) => {

@@ -280,15 +280,12 @@ function drawWatches(watches) {
 
 /** 1.9.0: what the "Upwork API" way has learned from the page, and its last check. */
 function apiLine(a) {
-  const part = (ok, yes, no) => el('span', { class: ok ? 'api-ok' : 'api-no' }, ok ? `✓ ${yes}` : `… ${no}`);
+  // 2.0.6: betaU's own queries, signed in with the page's own sign-in (noted when the page searches).
   return el(
     'div',
     { class: 'muted small api-line' },
     'Upwork API: ',
-    part(a.search, 'job search', 'job search not seen yet (the next check searches once by the search box)'),
-    ' · ',
-    part(a.details, 'job details', 'job details not seen yet (the next new job is read in its preview)'),
-    a.history ? ' · ✓ client history' : '',
+    el('span', { class: a.signIn ? 'api-ok' : 'api-no' }, a.signIn ? `✓ the page’s sign-in noted${a.used ? ` (${a.used.replace(/^the page’s own (.*) sign-in$/, '$1')})` : ''}` : '… the page’s sign-in not noted yet (the next check searches once by the search box)'),
     a.checkedAt ? ` · checked ${time(a.checkedAt)}` : '',
   );
 }
@@ -303,7 +300,8 @@ async function drawPages(watches) {
     .filter((t) => t.id && LIST_PAGE.test(t.url || '') && !JOB_ID.test(t.url || '') && !watched.has(t.id))
     .sort((a, b) => (b.lastAccessed ?? 0) - (a.lastAccessed ?? 0));
   drawPageList($('pages'), tabs, watches, 'page');
-  drawPageList($('api-pages'), tabs, watches, 'api');
+  // 2.0.6: betaU's own search takes a search page's settings: not the Find Work feed.
+  drawPageList($('api-pages'), tabs.filter((t) => /\/search\/jobs|\/jobs\/search/.test(t.url || '')), watches, 'api');
 }
 
 function drawPageList(list, tabs, watches, mode) {

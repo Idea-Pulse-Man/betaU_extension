@@ -11,10 +11,10 @@
  * (1.7.1); the jobs that match are read one by one, in the page's preview (1.7.0, no job tab)
  * or in new tabs, and saved (background.js saveTab); the page is refreshed every few minutes.
  *
- * "Upwork API" (gql.js; 1.9.0 a refresh method, 2.0.0 a watch of its own, mode 'api'): the page's own
- * search request is sent again from its tab instead of a reload, and each new job is read by its
- * details request (no preview, no tab). When that does not work, the page's own way is used for that
- * job (or that check).
+ * "Upwork API" (gql.js; 1.9.0 a refresh method, 2.0.0 a watch of its own, mode 'api'; 2.0.6 betaU's
+ * own queries): Upwork's search with the page's settings is sent from its tab instead of a reload, and
+ * each new job is read in full by Upwork's job-details query (no preview, no tab), signed in with the
+ * page's own sign-in. When that does not work, the page's own way is used for that job (or that check).
  *
  * session `watches`: { [tabId]: { tabId, windowId, url, mode?, startedAt, saved, failed, unmatched,
  *   rules, queue: [{ id, url, title, inTab?, api?, uid?, data?, apiFailed? }], open: { [jobTabId]:
@@ -119,6 +119,8 @@ async function startWatch(tabId, mode = 'page') {
   const tab = await chrome.tabs.get(tabId);
   const url = tab.pendingUrl || tab.url || '';
   if (!/^https:\/\/www\.upwork\.com\//.test(url)) throw new Error('Open an Upwork search or Find Work page first.');
+  // 2.0.6: betaU's own search takes its settings from a search page's address (not the Find Work feed).
+  if (api && !/\/search\/jobs|\/jobs\/search/.test(url)) throw new Error('Watch by API works on an Upwork search page (Search for jobs, with Upwork’s filters set). Watch a Find Work page as a page.');
   if (!(await signedIn())) throw new Error('Sign in first.');
   if (await getWatch(tabId)) return { already: true };
   if (Object.keys(await allWatches()).length >= MAX_WATCHES) throw new Error(`Up to ${MAX_WATCHES} pages at once: stop one on the dashboard first.`);
@@ -512,9 +514,9 @@ async function pump(tabId) {
       const rules = await rulesOf(fresh);
       const [head] = fresh.queue;
       if (!head) return;
-      // 1.9.0: a job Upwork's API found is read by its details request, one at a time like a preview.
-      const apiReady = rules.refreshMethod === 'api' && Boolean(await detailsRequest());
-      const byApi = (job) => apiReady && job.api && !job.apiFailed && !job.inTab;
+      // An API watch (2.0.6): every job read by betaU's own job-details query, one at a time like a preview
+      // (only its id is needed, so a job the page's cards showed too); the page's way only when that failed.
+      const byApi = (job) => rules.refreshMethod === 'api' && !job.apiFailed && !job.inTab;
       const viaPreview = byApi(head) || (rules.openIn === 'preview' && !head.inTab);
       if (viaPreview ? fresh.previewing : Object.keys(fresh.open).length >= rules.maxTabs) return;
       // While Cloudflare's check is up, a new tab would only meet it too: the next one opens once it has passed.
@@ -964,7 +966,7 @@ async function refreshPage(tabId, refreshMethod) {
 async function apiRefresh(tabId) {
   const w = await getWatch(tabId);
   if (!w) return;
-  const found = await apiSearch(tabId);
+  const found = await apiSearch(tabId, w.url);
   if (!found.ok && found.slow) {
     // Upwork asks to slow down: no reload either (it would only ask more); the next check tries again.
     await log('error', `Upwork API: ${found.why}. Nothing done this time; a longer “Check for new jobs every” is gentler.`, { url: w.url });
@@ -979,7 +981,7 @@ async function apiRefresh(tabId) {
       await log(
         found.missing ? 'info' : 'error',
         found.missing
-          ? `Upwork API: ${pageLabel(w.url)} has not made its own job search in this tab yet: it searches once by its search box, so betaU sees the request.`
+          ? `Upwork API: betaU has not noted ${pageLabel(w.url)}’s own Upwork sign-in yet (${found.why}): the page searches once by its search box, and its sign-in is noted then.`
           : `Upwork API: the search did not work (${found.why}): the page is refreshed instead this time.`,
         { url: w.url },
       );
@@ -996,10 +998,6 @@ async function apiRefresh(tabId) {
     await sayOnce(tabId, 'sortSaid', `Upwork API: ${pageLabel(w.url)} is sorted by “${found.sort}”, so a new job can be missed. Sort it by Most recent on Upwork (the watch follows the page).`);
   }
   await enqueue(tabId, found.jobs.map((j) => ({ ...j, id: j.upworkId, full: true, api: true })));
-  // New jobs and no job-details request to read them by: the page shows them, so their previews
-  // can be read (and the preview's own request is seen for the next ones).
-  const now = await getWatch(tabId);
-  if (now?.queue.some((q) => q.api) && !(await detailsRequest()) && (await rulesOf(now)).openIn === 'preview') await showCards(tabId);
 }
 
 /** A note logged once per watched page (`flag` remembers it on the watch). */

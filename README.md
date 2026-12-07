@@ -264,6 +264,19 @@ your messages or profile), to
 check betaU's reading of Upwork's fields against the live shapes. `lib/upwork-api.js` reads the answers;
 `test/api.test.mjs` tests it on the shapes known so far.
 
+## An API watch reads with betaU's own queries (2.0.6)
+
+After the live test passed (50 jobs, a job in full with 28 of 33 details, the client's name from the reviews), a
+*Watch by Upwork API* uses betaU's own queries, not requests learned from the page: every *Check for new jobs every …*
+minutes the search with the page's settings (`apiSearch(tabId, pageUrl)`), and each new job that passes the filters on
+its card is read in full by `jobAuthDetails` (`readJobFromApi`, only its id is needed, so a job the page's cards showed
+is read the same way), then filters, quick find and romva as from a preview. Both are signed in with the page's own
+sign-in (noted from Chrome's record of the page's requests; the one that worked last is tried first). No page sign-in
+noted yet (betaU or Chrome just started): that check searches once by the page's search box, which notes it. Upwork
+refuses every sign-in, or Cloudflare's check: that check goes the page's way, that job is read in its preview. Upwork's
+429: the job waits a minute. Watch by API takes search pages only (the Find Work feed has no search settings).
+Interviewing and invites are not asked (no filter uses them; one request less per job).
+
 ## Test Upwork API (2.0.2)
 
 Upwork's search page sends its search (`userJobSearch`) and a preview sends the job in full (`jobAuthDetails`, alias
