@@ -283,14 +283,27 @@ async function waitBeforeSave(item) {
   return result;
 }
 
+/** Upwork's "Individual" (a personal account) and the like: no company (1.8.7). */
+const NOT_A_COMPANY =
+  /^(?:an? )?(?:individual(?: client)?|private(?: client| person| individual)?|personal|self[- ]employed|freelancer?|independent|confidential|undisclosed|not (?:specified|disclosed|given)|n\/?a|none|unknown|stealth(?: startup| mode)?)$/i;
+const realCompany = (name) => {
+  const text = String((name && typeof name === 'object' ? name.value : name) ?? '').trim().replace(/[.!]+$/, '');
+  return text && !NOT_A_COMPANY.test(text) ? text : '';
+};
+
+/** The job page names nobody: no name, no company ("Individual" is none); a city or country at most. */
+function pageKnowsNobody(job) {
+  return !job.clientName && !realCompany(job.clientCompany) && !(job.clientNames && job.clientNames.length);
+}
+
 /**
  * The quick find answered but found nothing about the client (1.6.6): no name,
  * no company, no website, no company LinkedIn/email/phone, nobody under
  * "people"; only a city or country at most, or no JSON at all. A name or
- * company betaU read on the page itself counts as found.
+ * company betaU read on the page itself counts as found ("Individual" does not).
  */
 function foundNothing(answer, job) {
-  if (job.clientName || job.clientCompany || (job.clientNames && job.clientNames.length)) return false;
+  if (!pageKnowsNobody(job)) return false;
   const text = String(answer || '');
   const start = text.indexOf('{');
   const end = text.lastIndexOf('}');
@@ -306,7 +319,8 @@ function foundNothing(answer, job) {
     return s !== '' && !/^(unknown|not (known|found|available)|n\/?a|none|null|-+|\?)$/i.test(s);
   };
   const company = a.company && typeof a.company === 'object' ? a.company : {};
-  const any = [a.client_name, a.poster_name, company.name, company.website, company.linkedin, company.email, company.phone].some(real);
+  // An AI's "Individual" under company.name is no company either.
+  const any = [a.client_name, a.poster_name, company.website, company.linkedin, company.email, company.phone].some(real) || Boolean(realCompany(company.name) && real(company.name));
   const more = [company.more_emails, company.more_phones].some((list) => Array.isArray(list) && list.some(real));
   const people = Array.isArray(a.people) && a.people.some((p) => p && typeof p === 'object' && real(p.name));
   return !any && !more && !people;
@@ -444,6 +458,12 @@ async function saveWaiting(item, quickFind) {
   // not answer (signed out, a check, no window) is no finding: the job is saved, as before.
   if (item.source === 'watch' && quickFind?.answer !== undefined && foundNothing(quickFind.answer, item.job)) {
     await log('info', `Skipped: ${aiName(quickFind.site)} found nothing about the client (only city/country at most) · ${item.job.title}`, { url: item.job.url });
+    return;
+  }
+  // 1.8.7 (user, 2026-12-07): the AI did not answer (a timeout, no window, signed out) and the page
+  // names nobody — "Individual" and a country, say — so there is nothing to go on: skipped too.
+  if (item.source === 'watch' && quickFind?.failed && pageKnowsNobody(item.job)) {
+    await log('info', `Skipped: ${aiName(quickFind.site)} did not answer, and the job names nobody (only city/country at most) · ${item.job.title}`, { url: item.job.url });
     return;
   }
   try {

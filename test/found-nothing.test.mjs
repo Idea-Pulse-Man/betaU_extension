@@ -6,9 +6,10 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const source = readFileSync(fileURLToPath(new URL('../ai.js', import.meta.url)), 'utf8').replace(/\r\n/g, '\n');
-const body = source.match(/\nfunction foundNothing\(answer, job\) \{\n[\s\S]*?\n\}\n/);
+// From "Individual" (NOT_A_COMPANY, 1.8.7) to the end of foundNothing.
+const body = source.match(/\nconst NOT_A_COMPANY =[\s\S]*?\nfunction foundNothing\(answer, job\) \{\n[\s\S]*?\n\}\n/);
 assert.ok(body, 'foundNothing is in ai.js');
-const foundNothing = new Function(`${body[0]}; return foundNothing;`)();
+const { foundNothing, pageKnowsNobody } = new Function(`${body[0]}; return { foundNothing, pageKnowsNobody };`)();
 
 const answer = (over) =>
   JSON.stringify({
@@ -42,4 +43,14 @@ test('a name, company, website, detail or person: found', () => {
 test('a client name or company betaU read on the page: found', () => {
   assert.equal(foundNothing(answer({}), { clientName: 'Brian' }), false);
   assert.equal(foundNothing('no json', { clientCompany: 'Miestro' }), false);
+});
+
+test('1.8.7: "Individual" is no company, on the page or in the answer', () => {
+  assert.equal(pageKnowsNobody({ clientCompany: 'Individual', clientCountry: 'Ireland' }), true);
+  assert.equal(pageKnowsNobody({ clientCompany: 'Individual client' }), true);
+  assert.equal(pageKnowsNobody({ clientCompany: 'Zyntra' }), false);
+  assert.equal(pageKnowsNobody({ clientName: 'Mike', clientCompany: 'Individual' }), false);
+  assert.equal(foundNothing(answer({ client_country: 'Ireland' }), { clientCompany: 'Individual' }), true);
+  assert.equal(foundNothing(answer({ company: { name: 'Individual' } }), {}), true);
+  assert.equal(foundNothing(answer({ company: { name: 'Zyntra' } }), { clientCompany: 'Individual' }), false);
 });

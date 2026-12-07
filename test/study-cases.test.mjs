@@ -70,3 +70,9 @@ test('study 12-07: no company where the job names only tools, places or kinds of
   ];
   for (const text of none) assert.equal(P.companyFromDescription(text), null, text);
 });
+
+test('1.8.7: Upwork\'s "Individual" is not sent as the company', () => {
+  const job = P.merge({ title: 'Woocommerce website', description: 'Hello!', clientCompany: 'Individual', clientCountry: 'Ireland' });
+  assert.equal(job.clientCompany, undefined);
+  assert.equal(P.merge({ title: 'X', description: 'Y', clientCompany: 'Zyntra' }).clientCompany, 'Zyntra');
+});
