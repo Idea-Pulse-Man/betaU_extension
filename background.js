@@ -300,6 +300,9 @@ async function readJob(tabId, hint = null) {
       const [result] = await chrome.scripting.executeScript({ target: { tabId }, world: 'MAIN', func: grabState, args: [id || null, panel] });
       state = result?.result ? P.fromState(result.result) : null;
       stateExtras = result?.result ? P.extrasFromState(result.result) : {};
+      // 1.8.5: the screening questions in Upwork's own data, where it has them.
+      const questions = result?.result ? P.questionsFromState(result.result) : null;
+      if (state && questions) state.screeningQuestions = questions;
     } catch {
       state = null;
     }

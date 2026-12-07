@@ -382,6 +382,23 @@ Activity on this job`;
     qualificationsRead: true, questions: 2, attachments: 2, featured: true,
     talent: 'independent', jss: 90, english: 'fluent', languages: ['Spanish', 'Portuguese'], prefLocation: 'United States',
   });
+  // 1.8.5: the questions themselves, for romva's proposal step 2.
+  assert.deepEqual(P.screeningQuestions(page), ['Describe your recent experience with similar projects', 'Do you have React Native experience?']);
+  assert.deepEqual(P.screeningQuestions('Build a site.\nHourly\nActivity on this job'), []);
+  // As Chrome's innerText draws a list: no numbers, a blank line, then the next part.
+  assert.deepEqual(
+    P.screeningQuestions('You will be asked to answer the following questions when submitting a proposal:\n\nWhat is your rate?\nCan you start Monday?\n\nSkills and Expertise\nReact'),
+    ['What is your rate?', 'Can you start Monday?'],
+  );
+  assert.deepEqual(
+    P.questionsFromState({ job: { questions: [{ question: 'Second?', position: 2 }, { question: 'First?', position: 1 }] } }),
+    ['First?', 'Second?'],
+  );
+  assert.equal(P.questionsFromState({ job: {} }), null);
+  // Merged: the first list with questions; a read with none says "none".
+  assert.deepEqual(P.merge({ title: 'T', screeningQuestions: [] }, { screeningQuestions: ['Q?'] }).screeningQuestions, ['Q?']);
+  assert.deepEqual(P.merge({ title: 'T', screeningQuestions: [] }).screeningQuestions, []);
+  assert.equal(P.merge({ title: 'T' }).screeningQuestions, undefined);
   const plain = P.extras('Build a site.\nHourly\nActivity on this job');
   assert.deepEqual(plain, { qualificationsRead: true, questions: 0, attachments: 0, featured: false });
   assert.equal(P.extras('Preferred qualifications\nTalent type: Independent or agency\n').talent, undefined);

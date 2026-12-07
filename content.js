@@ -200,6 +200,8 @@
     const root = v.root || jobRoot(v.panel, hint.title);
     const own = text(root);
     const visible = P.fromText(own);
+    // 1.8.5: the screening questions, for romva's proposal step 2 ([] : the job asks none).
+    visible.screeningQuestions = P.screeningQuestions(own);
     // The client's reviews can be drawn outside the job's own part of a full page.
     const body = v.panel ? '' : text(document.body);
     if (!visible.clientName && !v.panel) {
