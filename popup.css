@@ -251,3 +251,16 @@ body.dashboard { padding: 0 1.5vw 32px; }
 .fp-info summary { color: var(--accent); font-size: 12px; }
 .fp-info p { margin: 4px 0 0; color: var(--muted); }
 
+
+/* The middle column (watched pages, pick a page, last job, rules) in bigger type (1.8.4). */
+.middle { font-size: 16px; }
+.middle h2 { font-size: 18px; }
+.middle .count { font-size: 15px; }
+.middle .small, .middle button.small, .middle .fp-label, .middle .fp-pill, .middle .fp-seg button, .middle .chip { font-size: 14.5px; }
+.middle button { font-size: 15px; }
+.middle .fp-help, .middle .fp-info, .middle .fp-info summary { font-size: 13.5px; }
+.middle .watch-name { font-size: 17px; }
+.middle .watch-state { font-size: 15px; }
+.middle .stats div { font-size: 13.5px; padding: 7px 2px; }
+.middle .stats b { font-size: 21px; }
+.middle .footer-links { font-size: 15.5px; }
