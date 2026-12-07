@@ -38,13 +38,16 @@ const limitOf = (state) => (state.local ? PRESAVE_LIMIT_MS : AI_LIMIT_MS);
 const AI_NAMES = { chatgpt: 'ChatGPT', gemini: 'Gemini', claude: 'Claude', deepseek: 'DeepSeek', grok: 'Grok' };
 const aiName = (site) => AI_NAMES[site] || site;
 
-/** A new chat, with web search on where the address can say so (ChatGPT's search hint). */
-function aiChatUrl(site) {
+/**
+ * A new chat, with web search on where the address can say so (ChatGPT's search
+ * hint). `search` false (1.8.3: a proposal step that only writes): no hint.
+ */
+function aiChatUrl(site, search = true) {
   switch (site) {
     case 'chatgpt': {
       const url = new URL('https://chatgpt.com/');
       url.searchParams.set('temporary-chat', 'true');
-      url.searchParams.set('hints', 'search');
+      if (search) url.searchParams.set('hints', 'search');
       return url.toString();
     }
     case 'claude':
@@ -159,8 +162,8 @@ const askTask = (state, question) => ({
   id: state.taskId,
   site: state.site,
   message: question,
-  // Web search: ChatGPT's search hint (in the address), DeepSeek's Search switch.
-  options: { webSearch: true, temporary: true, choice: choiceOf(state) },
+  // Web search: ChatGPT's search hint (in the address), DeepSeek's Search switch. Off when romva says so (1.8.3: proposal steps).
+  options: { webSearch: state.webSearch !== false, temporary: true, choice: choiceOf(state) },
 });
 
 /**
@@ -195,14 +198,21 @@ async function openAiTask(taskId, { auto = false, site: knownSite = null } = {})
     await endAiTask(now, `The AI did not answer in ${limitOf(now) / 60_000} minutes.`);
   }
   const task = await api(`/api/upwork/ai-tasks/${encodeURIComponent(taskId)}`);
-  const made = await chrome.windows.create({ url: aiChatUrl(task.site), type: 'popup', width: 520, height: 720, left: windowLeft(task.site), top: 40, focused: !auto });
+  // 1.8.3: romva says whether the AI may search the web (a proposal step that only writes: no).
+  const webSearch = task.webSearch !== false;
+  const made = await chrome.windows.create({ url: aiChatUrl(task.site, webSearch), type: 'popup', width: 520, height: 720, left: windowLeft(task.site), top: 40, focused: !auto });
   const tabId = made.tabs?.[0]?.id;
   if (!tabId) throw new Error('betaU could not open a window.');
   const level = task.level === 'light' ? 'light' : 'deep';
-  const state = { taskId: task.id, site: task.site, kind: task.kind, level, choice: task.choice ?? null, auto: Boolean(task.auto), windowId: made.id, tabId, startedAt: Date.now() };
+  const state = { taskId: task.id, site: task.site, kind: task.kind, step: task.step ?? null, level, choice: task.choice ?? null, webSearch, auto: Boolean(task.auto), windowId: made.id, tabId, startedAt: Date.now() };
   await setAiState(state);
   await chrome.alarms.create(AI_ALARM, { periodInMinutes: 1 });
-  const what = task.kind === 'linkedin' ? (state.auto ? 'Quick find (people)' : 'Find people') : 'Find contact info';
+  const what =
+    task.kind === 'proposal'
+      ? `Proposal step ${task.step ?? '?'} (${aiName(task.site)})`
+      : task.kind === 'linkedin'
+        ? (state.auto ? 'Quick find (people)' : 'Find people')
+        : 'Find contact info';
   await log('ai', `Asking ${aiName(task.site)} for romva: ${what}${level === 'light' ? ', light model' : ''}.`);
   askInTab(tabId, askTask(state, task.question)).catch((error) =>
     finishAiTask({ taskId: task.id, error: `Could not work in the ${aiName(task.site)} window: ${error.message}` }),
@@ -530,14 +540,19 @@ async function finishAiTask({ taskId, answer, error, unavailable = false }) {
   try {
     const result = await api(`/api/upwork/ai-tasks/${taskId}/answer`, { method: 'POST', body: { answer } });
     if (result && result.again && result.question) {
-      await log('ai', `${aiName(state.site)}: the answer was not the JSON asked for. Asking once more.`);
-      await chrome.tabs.update(state.tabId, { url: aiChatUrl(state.site) });
+      await log('ai', `${aiName(state.site)}: ${state.kind === 'proposal' ? 'the answer had no proposal text' : 'the answer was not the JSON asked for'}. Asking once more.`);
+      await chrome.tabs.update(state.tabId, { url: aiChatUrl(state.site, state.webSearch !== false) });
       askInTab(state.tabId, askTask(state, result.question)).catch((e) =>
         finishAiTask({ taskId, error: `Could not work in the ${aiName(state.site)} window: ${e.message}` }),
       );
       return;
     }
-    await log('ai', `${aiName(state.site)} answered: ${result && result.status === 'found' ? 'found' : result && result.status === 'not_found' ? 'nothing found' : 'done'}.`);
+    await log(
+      'ai',
+      state.kind === 'proposal'
+        ? `${aiName(state.site)} wrote proposal step ${state.step ?? '?'}${result && result.status === 'failed' ? ': no text' : ''}.`
+        : `${aiName(state.site)} answered: ${result && result.status === 'found' ? 'found' : result && result.status === 'not_found' ? 'nothing found' : 'done'}.`,
+    );
     await pauseAi(state.site, 0);
   } catch (e) {
     await log('error', `Could not hand ${aiName(state.site)}'s answer to romva: ${e.message}`);
@@ -616,7 +631,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       void log('ai', message.text);
       return false;
     case 'betaU:ai-task':
-      startAiTask(message.taskId, { auto: false }).then(sendResponse, (error) => sendResponse({ ok: false, error: error.message }));
+      // `auto` (1.8.3): Run all's later proposal steps, handed over by the page: a window that does not take the focus.
+      startAiTask(message.taskId, { auto: message.auto === true }).then(sendResponse, (error) => sendResponse({ ok: false, error: error.message }));
       return true;
     case 'betaU:who':
       whoAmI().then(sendResponse, (error) => sendResponse({ ok: false, error: error.message }));
