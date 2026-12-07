@@ -1139,6 +1139,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return reply((message.tabId ? stopOneWatch(Number(message.tabId), 'stopped from the dashboard') : stopWatch('stopped from the dashboard')).then(() => ({ ok: true })));
     case 'betaU:watch-rules':
       return reply(setWatchRules(Number(message.tabId), message.rules || {}).then((rules) => ({ ok: true, rules })));
+    // 2.0.2: the live "Test Upwork API" (gql.js): betaU's own search and job-details queries from an Upwork tab.
+    case 'betaU:api-test':
+      return reply(apiTest(Number(message.tabId)).then((result) => ({ ok: true, result })));
     case 'betaU:open-search':
     case 'betaU:watch-search':
       return reply(openFilterSearch().then(() => ({ ok: true })));

@@ -629,6 +629,63 @@ async function mountPanel() {
   await globalThis.BetaUFilterPanel.mount($('filter-panel'), { changed: () => undefined });
 }
 
+// ------------------------------------------------------------------ "Test Upwork API" (2.0.2)
+
+const DETAIL_NAMES = { ...FIELD_NAMES, interviewing: 'interviewing', invitesSent: 'invites' };
+
+/** The last live test, in a few lines: what Upwork answered, with which sign-in, and which details came. */
+function drawApiTest(r) {
+  const box = $('api-test');
+  if (!r) {
+    box.hidden = true;
+    return;
+  }
+  const tries = (list) => (list || []).map((t) => `${t.label}: ${t.status || 'no answer'}${t.errors ? ` (${t.errors})` : ''}`).join(' · ');
+  const line = (ok, head, text, more) =>
+    el('div', { class: `api-test-line ${ok ? 'ok' : 'bad'}` }, el('b', {}, `${ok ? '✓' : '✗'} ${head}`), ' ', text, more ? el('div', { class: 'muted small' }, more) : null);
+  const s = r.search || {};
+  const rows = [
+    el('div', { class: 'muted small' }, `Tested ${time(r.at)} on ${pageLabel(r.page)}`),
+    line(s.ok, 'Search:', s.ok ? `${s.jobs} jobs (of ${s.total ?? '?'} Upwork has), signed in by ${s.used}.` : s.cloudflare ? 'Cloudflare’s check is on that tab: pass it, then test again.' : s.error || 'Upwork gave no jobs.', s.ok ? null : tries(s.tries) || 'No sign-in found in that tab: reload it once, then test again.'),
+  ];
+  if (r.guessed?.length) rows.push(el('div', { class: 'muted small' }, `Upwork filters sent by their facet names (to check): ${r.guessed.join(', ')}.`));
+  if (r.ignored?.length) rows.push(el('div', { class: 'muted small' }, `Not sent (betaU’s filters still check them): ${r.ignored.join(', ')}.`));
+  const d = r.details;
+  if (d) {
+    rows.push(
+      line(
+        d.ok && d.sameJob,
+        'Job in full:',
+        d.ok ? `“${d.title}”: ${d.found} of ${d.total} details${d.clientName ? `, client ${d.clientName}` : ''}${d.category ? `, ${d.category}` : ''}; signed in by ${d.used}.` : 'not read.',
+        d.ok ? `Missing: ${d.missing.map((m) => DETAIL_NAMES[m] || m).join(', ') || 'nothing'}. Your filters: ${d.filter}.` : tries(d.tries),
+      ),
+      line(r.activity?.ok, 'Activity (interviewing, invites):', r.activity?.ok ? 'read.' : 'not read.', r.activity?.ok ? null : tries(r.activity?.tries)),
+    );
+  } else if (s.ok) rows.push(el('div', { class: 'muted small' }, 'No job in the search answer to read in full.'));
+  box.replaceChildren(...rows);
+  box.hidden = false;
+}
+
+chrome.storage.local.get({ apiTest: null }).then(({ apiTest }) => drawApiTest(apiTest));
+
+$('api-test-btn').addEventListener('click', async () => {
+  const tabs = (await chrome.tabs.query({ url: 'https://www.upwork.com/*' }).catch(() => []))
+    .filter((t) => t.id && LIST_PAGE.test(t.url || ''))
+    .sort((a, b) => (b.lastAccessed ?? 0) - (a.lastAccessed ?? 0));
+  if (!tabs.length) return alert('Open an Upwork search page first (set Upwork’s filters there), then test.');
+  const btn = $('api-test-btn');
+  btn.disabled = true;
+  btn.textContent = 'Testing…';
+  try {
+    const out = await send({ type: 'betaU:api-test', tabId: tabs[0].id });
+    if (out?.ok === false) alert(out.error);
+    else drawApiTest(out.result);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Test Upwork API';
+  }
+});
+
 $('open-search').addEventListener('click', async () => {
   const result = await send({ type: 'betaU:open-search' });
   if (result?.ok === false) alert(result.error);

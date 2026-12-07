@@ -68,6 +68,11 @@
             </div>
             <p class="muted small">No reload and no preview: betaU sends the page’s own Upwork search again from inside its tab (signed in as the page is) every few minutes, and reads each new job by Upwork’s own job-details request. The tab only has to stay open. Set Upwork’s filters on a search page, then press <b>Watch by API</b> next to it. betaU’s filters on the left then check every new job.</p>
             <ul class="pages" id="api-pages"></ul>
+            <div class="row wrap">
+              <button class="secondary" id="api-test-btn">Test Upwork API</button>
+              <span class="muted small">Sends betaU’s own Upwork search (the settings of your last-used Upwork search tab) and reads the newest job in full. Nothing is saved to romva.</span>
+            </div>
+            <div class="api-test" id="api-test" hidden></div>
             <p class="muted small">The first time, betaU learns both requests from the page: it searches once by the search box, and reads the first new job in its preview. When the API does not work (signed out of Upwork, Cloudflare’s check), that check or that job goes the page’s way.</p>
           </section>
 

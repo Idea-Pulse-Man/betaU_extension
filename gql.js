@@ -21,8 +21,9 @@
  *   history answer (no headers), and the names of the other requests: Upwork's shapes, to read
  *   betaU's fields from.
  */
-importScripts('lib/upwork-api.js');
+importScripts('lib/upwork-api.js', 'lib/upwork-queries.js');
 const U = self.BetaUApi;
+const Q = self.BetaUQueries;
 
 const GQL_URL = /^https:\/\/www\.upwork\.com\/api\/graphql\//;
 const SAMPLES_MAX = 40;
@@ -285,6 +286,138 @@ async function readJobFromApi(tabId, entry) {
   if (d.context.about || d.context.reviews) job.context = { about: d.context.about, reviews: d.context.reviews };
   job.extras = { ...(card.extras || {}), ...d.extras };
   return { job, reviewsMissing: hadReviews && !d.reviews };
+}
+
+// ------------------------------------------------------------------ "Test Upwork API" (2.0.2)
+
+/**
+ * In the Upwork tab's own world: one of betaU's own queries (lib/upwork-queries.js), sent with each
+ * sign-in the page has until Upwork answers with data: the Authorization of the page's own recorded
+ * requests (newest first), then the page's token cookies. `prefer`: the sign-in that worked before,
+ * tried first. Gives { status, json?, used?, tries: [{ label, status, errors? }], cloudflare? }:
+ * the names of the sign-ins only, never a token.
+ */
+async function upworkCallInPage({ alias, body, want, prefer }) {
+  const records = Object.values((window[Symbol.for('betaU.gql')] || {}).records || {});
+  const cookie = (name) => (document.cookie.match(new RegExp(`(?:^|;\\s*)${name}=([^;]+)`)) || [])[1];
+  const tenantCookie = cookie('current_organization_uid');
+  const signIns = [];
+  const known = new Set();
+  const add = (label, auth, tenant) => {
+    if (!auth || known.has(auth)) return;
+    known.add(auth);
+    signIns.push({ label, auth, tenant });
+  };
+  for (const r of records.filter((x) => x && x.headers).sort((a, b) => b.at - a.at)) {
+    const h = Object.fromEntries(Object.entries(r.headers).map(([k, v]) => [k.toLowerCase(), v]));
+    add(`the page’s ${r.alias} request`, h.authorization, h['x-upwork-api-tenantid']);
+  }
+  for (const part of document.cookie.split(/;\s*/)) {
+    const at = part.indexOf('=');
+    const name = part.slice(0, at);
+    const value = decodeURIComponent(part.slice(at + 1));
+    if (/(_vt|oauth2_global_js_token|_token)$/i.test(name) && /^[\w.~+/=-]{20,}$/.test(value)) add(`cookie ${name}`, `bearer ${value}`, null);
+  }
+  signIns.sort((a, b) => (b.label === prefer) - (a.label === prefer));
+  const tries = [];
+  for (const s of signIns) {
+    const headers = { 'content-type': 'application/json', accept: '*/*', 'x-upwork-accept-language': 'en-US', authorization: s.auth };
+    if (s.tenant || tenantCookie) headers['x-upwork-api-tenantid'] = s.tenant || decodeURIComponent(tenantCookie);
+    try {
+      const res = await fetch(`https://www.upwork.com/api/graphql/v1?alias=${encodeURIComponent(alias)}`, { method: 'POST', headers, body: JSON.stringify(body), credentials: 'include' });
+      const text = await res.text();
+      let json = null;
+      try {
+        json = JSON.parse(text);
+      } catch {}
+      const errors = ((json && json.errors) || []).map((e) => e && e.message).filter(Boolean).slice(0, 2).join('; ');
+      tries.push({ label: s.label, status: res.status, ...(errors ? { errors: errors.slice(0, 200) } : {}) });
+      if (!json && /just a moment|cf-chl|challenge-platform|verify you are human/i.test(text.slice(0, 6000))) return { status: res.status, cloudflare: true, tries };
+      const data = json && json.data;
+      const has = data && want.split('.').reduce((o, k) => (o && typeof o === 'object' ? o[k] : undefined), data);
+      if (res.status === 200 && has) return { status: 200, json, used: s.label, tries };
+    } catch (error) {
+      tries.push({ label: s.label, status: 0, errors: String((error && error.message) || error).slice(0, 200) });
+    }
+  }
+  return { status: 0, tries, none: !signIns.length };
+}
+
+async function upworkCall(tabId, args) {
+  try {
+    const [out] = await chrome.scripting.executeScript({ target: { tabId }, world: 'MAIN', func: upworkCallInPage, args: [args] });
+    return out?.result || { status: 0, tries: [] };
+  } catch (error) {
+    return { status: 0, tries: [], error: `the Upwork tab could not be used (${error.message})` };
+  }
+}
+
+/** The 33 details a job read in full can have (as the dashboard's "Last job" counts them). */
+const DETAIL_FIELDS = [
+  'title', 'description', 'category', 'skills', 'experienceLevel', 'duration', 'workload', 'locationLimit', 'postedAt', 'payType',
+  'hourlyMin', 'hourlyMax', 'fixedBudget', 'proposals', 'interviewing', 'invitesSent', 'connects', 'clientCountry', 'clientCity',
+  'clientRating', 'clientReviews', 'clientSpent', 'clientHires', 'clientJobsPosted', 'clientHireRate', 'clientPaymentVerified',
+  'clientMemberSince', 'clientName', 'clientCompany', 'clientAvgHourly', 'clientHours', 'clientIndustry', 'clientCompanySize',
+];
+const filled = (v) => v !== null && v !== undefined && v !== '' && !(Array.isArray(v) && !v.length);
+
+/**
+ * The live test: from an Upwork search tab, betaU's own search (settings from the tab's address),
+ * then the full details and the activity of the newest job, each with the sign-in that works.
+ * Nothing is saved to romva and no job is marked seen. The result (no tokens) is kept in
+ * storage.local `apiTest` and logged.
+ */
+async function apiTest(tabId) {
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!tab || !/^https:\/\/www\.upwork\.com\//.test(tab.url || '')) throw new Error('Open an Upwork search page first.');
+  const at = Date.now();
+  const { variables, guessed, ignored } = U.searchVariablesFromUrl(tab.url);
+  const result = { at, page: tab.url, guessed, ignored };
+  const s = await upworkCall(tabId, { alias: Q.SEARCH.alias, body: { query: Q.SEARCH.query, variables }, want: 'search.universalSearchNuxt.userJobSearchV1' });
+  const jobs = s.json ? U.searchJobsFrom(s.json) : [];
+  const total = s.json?.data?.search?.universalSearchNuxt?.userJobSearchV1?.paging?.total ?? null;
+  result.search = { ok: Boolean(s.json), used: s.used || null, tries: s.tries, cloudflare: Boolean(s.cloudflare), error: s.error || null, jobs: jobs.length, total, first: jobs[0] ? { id: jobs[0].upworkId, title: jobs[0].title } : null };
+  const first = jobs[0];
+  if (first) {
+    const d = await upworkCall(tabId, { alias: Q.DETAILS.alias, body: { query: Q.DETAILS.query, variables: { id: first.upworkId, isFreelancerOrAgency: true, isLoggedIn: true } }, want: 'jobAuthDetails.opening', prefer: s.used });
+    const a = await upworkCall(tabId, { alias: Q.ACTIVITY.alias, body: { query: Q.ACTIVITY.query, variables: { id: first.upworkId } }, want: 'jobPubDetails', prefer: s.used });
+    const details = d.json ? U.detailsFrom(d.json) : null;
+    const activity = a.json?.data?.jobPubDetails?.opening?.clientActivity || null;
+    const job = P.merge(details?.job || {}, first);
+    if (activity) {
+      if (job.interviewing == null && activity.totalInvitedToInterview != null) job.interviewing = activity.totalInvitedToInterview;
+      if (job.invitesSent == null && activity.invitationsSent != null) job.invitesSent = activity.invitationsSent;
+    }
+    const have = DETAIL_FIELDS.filter((f) => filled(job[f]));
+    result.details = {
+      ok: Boolean(details && details.job.title),
+      used: d.used || null,
+      tries: d.tries,
+      cloudflare: Boolean(d.cloudflare),
+      title: details?.job.title || null,
+      sameJob: !details?.job.upworkId || details.job.upworkId === first.upworkId,
+      found: have.length,
+      total: DETAIL_FIELDS.length,
+      missing: DETAIL_FIELDS.filter((f) => !filled(job[f])),
+      reviews: Boolean(details?.reviews),
+      clientName: job.clientName || null,
+      category: job.category || null,
+      filter: F.check(job, await currentFilter()) || 'matches your filters',
+    };
+    result.activity = { ok: Boolean(a.json), used: a.used || null, tries: a.tries };
+  }
+  await local.set({ apiTest: result });
+  const said = (part, ok, extra) => `${part} ${ok ? '✓' : '✗'}${extra ? ` ${extra}` : ''}`;
+  const lines = [
+    said('search', result.search.ok, result.search.ok ? `${jobs.length} jobs of ${total ?? '?'} (sign-in: ${s.used})` : `(${s.cloudflare ? 'Cloudflare’s check' : s.error || (s.tries || []).map((t) => `${t.label}: ${t.status}${t.errors ? ` ${t.errors}` : ''}`).join(', ') || 'no sign-in found in the tab'})`),
+  ];
+  if (result.details) {
+    const r = result.details;
+    lines.push(said('details', r.ok, r.ok ? `${r.found} of ${r.total} details for “${r.title}”${r.clientName ? `, client ${r.clientName}` : ''} (sign-in: ${r.used})` : `(${(r.tries || []).map((t) => `${t.label}: ${t.status}${t.errors ? ` ${t.errors}` : ''}`).join(', ')})`));
+    lines.push(said('activity', result.activity.ok, ''));
+  }
+  await log(result.search.ok && result.details?.ok ? 'info' : 'error', `Upwork API test: ${lines.join(' · ')}.`, { url: tab.url });
+  return result;
 }
 
 /** For the dashboard: what the API way of a watched page has seen. */

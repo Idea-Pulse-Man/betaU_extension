@@ -307,3 +307,24 @@ test('a GET details request with its id written %7E in the address', () => {
   assert.match(decodeURIComponent(next.url), /~021999888777666555444/);
   assert.doesNotMatch(decodeURIComponent(next.url), /2129295397759141929/);
 });
+
+// 2.0.2: betaU's own search, its settings from the search page's address, as the page sent them (HAR, 2026-12-07).
+test('search settings from a search page address match what Upwork’s page sends', () => {
+  const { variables, guessed, ignored } = U.searchVariablesFromUrl(
+    'https://www.upwork.com/nx/search/jobs/?amount=500-999,1000-4999,5000-&category2_uid=531770282580668419,531770282580668418&jobs_feed=all-jobs&per_page=50&q=%2F&sort=recency&subcategory2_uid=1356688560628174848,531770282601639948&t=0,1',
+  );
+  assert.deepEqual(variables, {
+    requestVariables: {
+      highlight: true, paging: { offset: 0, count: 50 }, hiringNow: false,
+      budget: ['500-999', '1000-4999', '5000-'], category2Uid: ['531770282580668419', '531770282580668418'], userQuery: '/', sort: 'recency',
+      subcategory2Uid: ['1356688560628174848', '531770282601639948'], jobType: ['hourly', 'fixed'],
+    },
+    includeUpworkNowJobDetails: true,
+  });
+  assert.deepEqual(guessed, []);
+  assert.deepEqual(ignored, []);
+  const more = U.searchVariablesFromUrl('https://www.upwork.com/nx/search/jobs/?contractor_tier=2,3&payment_verified=1&location=Americas');
+  assert.deepEqual(more.variables.requestVariables.contractorTier, ['2', '3']);
+  assert.deepEqual(more.guessed, ['contractor_tier', 'payment_verified']);
+  assert.deepEqual(more.ignored, ['location']);
+});

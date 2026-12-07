@@ -264,6 +264,18 @@ your messages or profile), to
 check betaU's reading of Upwork's fields against the live shapes. `lib/upwork-api.js` reads the answers;
 `test/api.test.mjs` tests it on the shapes known so far.
 
+## Test Upwork API (2.0.2)
+
+Upwork's search page sends its search (`userJobSearch`) and a preview sends the job in full (`jobAuthDetails`, alias
+`gql-query-get-auth-job-details-v2`) in a way `gql-hook.js` does not see, so a watch could not learn them. betaU now has
+Upwork's own queries (`lib/upwork-queries.js`, copied from a signed-in page) and sends them itself. **Test Upwork API**
+on the dashboard's *Watch by Upwork API* panel, from your last-used Upwork search tab: the search with that page's
+settings (`searchVariablesFromUrl`: `amount`, `category2_uid`, `subcategory2_uid`, `t`, `q`, `sort`; other filters sent by
+Upwork's facet names and listed as "to check"), then the newest job in full and its activity (interviewing, invites;
+Upwork refuses that one for some jobs). Each is tried with every sign-in the tab has (the page's recorded requests, then
+its token cookies) until Upwork answers; the result shows which one worked (never the token), how many jobs, and which
+of the 33 details came. Nothing is saved to romva and no job is marked seen; the result is kept in `apiTest` and logged.
+
 ## Activity: Jobs and Log (1.9.2)
 
 The dashboard's right column has two tabs:
