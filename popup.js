@@ -663,7 +663,7 @@ function drawApiTest(r) {
         d.ok && d.sameJob,
         'Job in full:',
         d.ok ? `“${d.title}”: ${d.found} of ${d.total} details${d.clientName ? `, client ${d.clientName}` : ''}${d.category ? `, ${d.category}` : ''}; signed in by ${d.used}.` : 'not read.',
-        d.ok ? `Missing: ${d.missing.map((m) => DETAIL_NAMES[m] || m).join(', ') || 'nothing'}. Your filters: ${d.filter}.` : tries(d.tries),
+        d.ok ? `Missing: ${d.missing.map((m) => DETAIL_NAMES[m] || m).join(', ') || 'nothing'}. Your filters: ${d.filter}.` : d.error || tries(d.tries),
       ),
       line(r.activity?.ok, 'Activity (interviewing, invites):', r.activity?.ok ? 'read.' : 'not read.', r.activity?.ok ? null : tries(r.activity?.tries)),
     );

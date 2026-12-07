@@ -389,13 +389,20 @@ async function upworkCallInPage({ alias, body, want, prefer, own = [] }) {
   return { status: 0, tries, none: !signIns.length };
 }
 
+/** One call in the tab; cut off (the tab reloaded or moved meanwhile, e.g. by a page watch): tried once more. */
 async function upworkCall(tabId, args) {
-  try {
-    const [out] = await chrome.scripting.executeScript({ target: { tabId }, world: 'MAIN', func: upworkCallInPage, args: [args] });
-    return out?.result || { status: 0, tries: [] };
-  } catch (error) {
-    return { status: 0, tries: [], error: `the Upwork tab could not be used (${error.message})` };
+  let error = 'no answer from the tab';
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const [out] = await chrome.scripting.executeScript({ target: { tabId }, world: 'MAIN', func: upworkCallInPage, args: [args] });
+      if (out?.result) return out.result;
+      error = out?.error?.message || 'the tab gave no answer (it may have reloaded meanwhile)';
+    } catch (e) {
+      error = `the Upwork tab could not be used (${e.message})`;
+    }
+    await new Promise((done) => setTimeout(done, 3000));
   }
+  return { status: 0, tries: [], error };
 }
 
 /** The 33 details a job read in full can have (as the dashboard's "Last job" counts them). */
@@ -447,6 +454,7 @@ async function apiTest(tabId) {
       ok: Boolean(details && details.job.title),
       used: d.used || null,
       tries: d.tries,
+      error: d.error || null,
       cloudflare: Boolean(d.cloudflare),
       title: details?.job.title || null,
       sameJob: !details?.job.upworkId || details.job.upworkId === first.upworkId,
