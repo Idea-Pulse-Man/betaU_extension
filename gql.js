@@ -331,7 +331,7 @@ async function upworkCallInPage({ alias, body, want, prefer }) {
         json = JSON.parse(text);
       } catch {}
       const errors = ((json && json.errors) || []).map((e) => e && e.message).filter(Boolean).slice(0, 2).join('; ');
-      tries.push({ label: s.label, status: res.status, ...(errors ? { errors: errors.slice(0, 200) } : {}) });
+      tries.push({ label: s.label, status: res.status, ...(errors ? { errors: errors.slice(0, 700) } : {}) });
       if (!json && /just a moment|cf-chl|challenge-platform|verify you are human/i.test(text.slice(0, 6000))) return { status: res.status, cloudflare: true, tries };
       const data = json && json.data;
       const has = data && want.split('.').reduce((o, k) => (o && typeof o === 'object' ? o[k] : undefined), data);
@@ -377,7 +377,13 @@ async function apiTest(tabId) {
   const jobs = s.json ? U.searchJobsFrom(s.json) : [];
   const total = s.json?.data?.search?.universalSearchNuxt?.userJobSearchV1?.paging?.total ?? null;
   result.search = { ok: Boolean(s.json), used: s.used || null, tries: s.tries, cloudflare: Boolean(s.cloudflare), error: s.error || null, jobs: jobs.length, total, first: jobs[0] ? { id: jobs[0].upworkId, title: jobs[0].title } : null };
-  const first = jobs[0];
+  // The search did not work: the newest job on the tab's own cards is read in full all the same.
+  let first = jobs[0];
+  if (!first) {
+    const cards = (await chrome.tabs.sendMessage(tabId, { type: 'betaU:cards' }).catch(() => null)) || [];
+    if (cards[0]?.id) first = { ...cards[0], upworkId: cards[0].id };
+    result.fromCards = Boolean(first);
+  }
   if (first) {
     const d = await upworkCall(tabId, { alias: Q.DETAILS.alias, body: { query: Q.DETAILS.query, variables: { id: first.upworkId, isFreelancerOrAgency: true, isLoggedIn: true } }, want: 'jobAuthDetails.opening', prefer: s.used });
     const a = await upworkCall(tabId, { alias: Q.ACTIVITY.alias, body: { query: Q.ACTIVITY.query, variables: { id: first.upworkId } }, want: 'jobPubDetails', prefer: s.used });

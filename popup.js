@@ -651,6 +651,7 @@ function drawApiTest(r) {
   if (r.guessed?.length) rows.push(el('div', { class: 'muted small' }, `Upwork filters sent by their facet names (to check): ${r.guessed.join(', ')}.`));
   if (r.ignored?.length) rows.push(el('div', { class: 'muted small' }, `Not sent (betaU’s filters still check them): ${r.ignored.join(', ')}.`));
   const d = r.details;
+  if (d && r.fromCards) rows.push(el('div', { class: 'muted small' }, 'The search gave no job, so the newest job on that page’s own cards was read in full.'));
   if (d) {
     rows.push(
       line(
