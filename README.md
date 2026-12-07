@@ -275,6 +275,9 @@ sign-in (noted from Chrome's record of the page's requests; the one that worked 
 noted yet (betaU or Chrome just started): that check searches once by the page's search box, which notes it. Upwork
 refuses every sign-in, or Cloudflare's check: that check goes the page's way, that job is read in its preview. Upwork's
 429: the job waits a minute. Watch by API takes search pages only (the Find Work feed has no search settings).
+2.0.7: the page's sign-in expired (Upwork answers 401; an API watch never reloads the page, so the page does not renew it
+by itself): the page searches once by its search box, which renews it, and the job is read by the API again before any
+preview.
 Interviewing and invites are not asked (no filter uses them; one request less per job).
 
 ## Test Upwork API (2.0.2)
