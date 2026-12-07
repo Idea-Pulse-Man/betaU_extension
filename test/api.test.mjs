@@ -202,3 +202,108 @@ test('aliasOf and a short sample', () => {
   assert.deepEqual(s.list, [1, 2, 3, '… 5 in all']);
   assert.equal(s.text.length, 400);
 });
+
+// jobAuthDetails as Upwork's web app is publicly known to ask it: the title and id under `opening.info`,
+// the skills in `opening.sandsData`, the questions and qualifications next to `opening`, no history.
+const AUTH_DETAILS = {
+  data: {
+    jobAuthDetails: {
+      hiddenReason: null,
+      opening: {
+        postedOn: '2026-12-05T19:23:09.580Z',
+        workload: 'Less than 30 hrs/week',
+        contractorTier: 'ExpertLevel',
+        description: 'We need a Shopify expert. Best, Dana',
+        info: { ciphertext: '~021999888777666555444', id: '1999888777666555444', type: 'FIXED', title: 'Shopify store fixes', premium: true },
+        sandsData: { ontologySkills: [{ prefLabel: 'Shopify' }], additionalSkills: [{ prefLabel: 'Liquid' }] },
+        budget: { amount: 400, currencyCode: 'USD' },
+        engagementDuration: { label: 'Less than 1 month' },
+        clientActivity: { totalApplicants: 22, totalInvitedToInterview: 1, invitationsSent: 0 },
+        category: { name: 'Ecommerce Development' },
+      },
+      qualifications: { type: 'AGENCY', englishProficiency: 'FLUENT' },
+      questions: [{ question: 'Your best Shopify store?', position: 0 }],
+      buyer: {
+        isPaymentMethodVerified: true,
+        location: { country: 'Germany', city: 'Berlin' },
+        stats: { totalJobsWithHires: 4, score: 5, feedbackCount: 3, totalCharges: { amount: 2200 } },
+        jobs: { postedCount: 6 },
+        company: { companyId: '1554433221100998877', contractDate: '2021-05-15T12:00:00Z', profile: { industry: 'Retail', size: 'Small company (2-9 people)' } },
+      },
+    },
+  },
+};
+
+const HISTORY = {
+  data: {
+    clientWorkHistory: {
+      items: [
+        { jobInfo: { title: 'Theme tweak' }, contractorInfo: { contractorName: 'Sam K.' }, feedbackToClient: { comment: 'Thanks Dana, great to work with!' } },
+        { jobInfo: { title: 'App setup' }, contractorInfo: { contractorName: 'Ivo M.' }, feedbackToClient: { comment: 'Working with Dana was a pleasure.' } },
+      ],
+    },
+  },
+};
+
+test('jobAuthDetails with the title and id under opening.info', () => {
+  const d = U.detailsFrom(AUTH_DETAILS);
+  assert.ok(d, 'read');
+  const j = d.job;
+  assert.equal(j.upworkId, '~021999888777666555444');
+  assert.equal(j.title, 'Shopify store fixes');
+  assert.equal(j.payType, 'fixed');
+  assert.equal(j.fixedBudget, 400);
+  assert.equal(j.experienceLevel, 'Expert');
+  assert.equal(j.duration, 'Less than 1 month');
+  assert.equal(j.workload, 'Less than 30 hrs/week');
+  assert.equal(j.proposals, '20 to 50');
+  assert.equal(j.category, 'Ecommerce Development');
+  assert.deepEqual(j.skills.sort(), ['Liquid', 'Shopify']);
+  assert.equal(j.clientCity, 'Berlin');
+  assert.equal(j.clientPaymentVerified, true);
+  assert.equal(j.clientJobsPosted, 6);
+  assert.equal(j.clientHireRate, 67);
+  assert.equal(j.clientMemberSince, 'May 2021');
+  assert.deepEqual(j.screeningQuestions, ['Your best Shopify store?']);
+  assert.equal(d.extras.talent, 'agency');
+  assert.equal(d.extras.english, 'fluent');
+  assert.equal(d.extras.featured, true);
+  assert.equal(d.reviews, 0);
+  assert.equal(U.kindOf('gql-query-get-auth-job-details', AUTH_DETAILS), 'details');
+});
+
+test('a client history asked apart: learned by the ids it carries, made for the next job’s client', () => {
+  assert.equal(U.kindOf('gql-query-get-client-work-history', HISTORY), 'history');
+  const refs = U.refsOf(AUTH_DETAILS);
+  assert.equal(refs['job.id'], '~021999888777666555444');
+  assert.equal(refs['buyer.company.companyId'], '1554433221100998877');
+  const rec = { url: 'https://www.upwork.com/api/graphql/v1?alias=gql-query-get-client-work-history', method: 'POST', body: '{"variables":{"companyId":"1554433221100998877","offset":0}}' };
+  const used = U.refsIn(rec, refs);
+  assert.deepEqual(used, { 'buyer.company.companyId': '1554433221100998877' });
+  // Another job, another client.
+  const other = structuredClone(DETAILS);
+  other.data.jobAuthDetails.buyer.info.company.companyId = '1777777777777777777';
+  const next = U.swapRefs(rec, used, U.refsOf(other));
+  assert.match(next.body, /1777777777777777777/);
+  assert.equal(U.swapRefs(rec, used, {}), null);
+  // Its reviews give the client's name.
+  const d = U.withHistory(U.detailsFrom(AUTH_DETAILS), U.historyFrom(HISTORY));
+  assert.equal(d.reviews, 2);
+  assert.equal(d.job.clientName, 'Dana');
+  assert.match(d.context.reviews, /To freelancer: Sam K\./);
+});
+
+test('the search asked from its first page with 50 jobs; its order read', () => {
+  const rec = { body: JSON.stringify({ query: 'q', variables: { requestVariables: { userQuery: '3d', sort: 'relevance+desc', paging: { offset: 20, count: 10 } } } }) };
+  const first = JSON.parse(U.firstPage(rec).body).variables.requestVariables.paging;
+  assert.deepEqual(first, { offset: 0, count: 50 });
+  assert.equal(U.sortOf(rec), 'relevance+desc');
+  assert.equal(U.firstPage({ body: 'not json' }).body, 'not json');
+});
+
+test('a GET details request with its id written %7E in the address', () => {
+  const rec = { url: 'https://www.upwork.com/api/graphql/v1?alias=jobDetails&variables=%7B%22id%22%3A%22%7E022129295397759141929%22%7D', method: 'GET', body: null };
+  const next = U.swapJobId(rec, { id: '~021999888777666555444' });
+  assert.match(decodeURIComponent(next.url), /~021999888777666555444/);
+  assert.doesNotMatch(decodeURIComponent(next.url), /2129295397759141929/);
+});

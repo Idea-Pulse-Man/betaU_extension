@@ -263,6 +263,7 @@ function apiLine(a) {
     part(a.search, 'job search', 'job search not seen yet (the next check searches once by the search box)'),
     ' · ',
     part(a.details, 'job details', 'job details not seen yet (the next new job is read in its preview)'),
+    a.history ? ' · ✓ client history' : '',
     a.checkedAt ? ` · checked ${time(a.checkedAt)}` : '',
   );
 }

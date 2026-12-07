@@ -238,7 +238,24 @@ first new job is read in its preview; the requests the page makes then are used 
 working (signed out, Cloudflare's check, an expired sign-in) goes the page's way for that check or that job, and heals
 by itself when the page makes the request again.
 
-A short copy of each kind of answer (no headers, lists cut to 3) is kept in `chrome.storage.local` `gqlSamples`, to
+1.9.1, after thinking it through against the shapes Upwork's web app is known to use:
+
+- the job-details answer (`jobAuthDetails`) is read with the title and id under `opening.info`, the skills under
+  `opening.sandsData`, and the questions and qualifications next to `opening` (1.9.0 would not have found the title
+  there and gone the page's way for every job);
+- when Upwork asks the client's history apart from the job (another request), betaU learns that request too: it
+  carries the client's id from the job's answer, so for the next job it is made with that job's client id. Without it
+  the client's name comes from the description only (the log says so once, with what to do);
+- of several details requests, the one whose answer holds the most (description, client, history) is used;
+- the search is asked from its first page with 50 jobs (a page left on page 2, or 10 a page, would miss new jobs);
+  a search sorted by relevance is said once in the log (sort it by Most recent);
+- Upwork's "too many requests" (429): nothing is reloaded; the check or the job is tried again a minute later;
+- refused as signed out: once more with the newest sign-in the page used, before the page's way;
+- ids written `%7E…` in a request's address are changed too.
+
+A short copy of each search, details and history answer (no headers, lists cut to 3) is kept in
+`chrome.storage.local` `gqlSamples`; for any other request only its name and its answer's top names (they can hold
+your messages or profile), to
 check betaU's reading of Upwork's fields against the live shapes. `lib/upwork-api.js` reads the answers;
 `test/api.test.mjs` tests it on the shapes known so far.
 

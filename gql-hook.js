@@ -18,8 +18,10 @@
   Object.defineProperty(window, KEY, { value: store });
 
   const GQL = /\/api\/graphql\//;
-  /** Answers worth passing on whole: a list of jobs, or a job's details. Others: their name only. */
-  const WANTED = /search|feed|job|details|opening/i;
+  /**
+   * Every answer is passed on (up to 3 MB): betaU's background tells a search, a job's details and a
+   * client's history apart by what they hold, whatever Upwork names them, and keeps only those.
+   */
   const MAX_ANSWER = 3_000_000;
 
   const aliasOf = (url) => {
@@ -44,7 +46,7 @@
   function post(rec, json) {
     try {
       let answer = null;
-      if (json && WANTED.test(rec.alias)) {
+      if (json) {
         const size = JSON.stringify(json).length;
         if (size <= MAX_ANSWER) answer = json;
       }
@@ -57,7 +59,8 @@
     rec.status = status;
     rec.at = Date.now();
     if (status >= 200 && status < 300 && json && json.data) {
-      store.records[rec.alias] = { ...rec, json: WANTED.test(rec.alias) ? json : null };
+      // The answer too: betaU's content script starts after the page's first requests, and asks for them again.
+      store.records[rec.alias] = { ...rec, json };
     }
     post(rec, json);
   }

@@ -698,7 +698,9 @@ async function apiJob(tabId, info, entry) {
   let error = null;
   let unmatched = false;
   try {
-    const job = await readJobFromApi(tabId, { ...entry, id: info.id });
+    const { job, reviewsMissing } = await readJobFromApi(tabId, { ...entry, id: info.id });
+    // The client has reviews Upwork's answer did not hold (asked apart, not learned yet): said once a watch.
+    if (reviewsMissing) await sayOnce(tabId, 'reviewsSaid', `Upwork API: the client’s reviews are not in Upwork’s job-details answer, so the client’s name is read from the description only. Open “View more” under a client’s recent history once on Upwork so betaU sees that request too.`);
     const saved = await saveJob(job, 'watch');
     if (saved.unmatched) {
       unmatched = true;
@@ -711,6 +713,19 @@ async function apiJob(tabId, info, entry) {
   }
   if (runningPreview[tabId] !== info.startedAt) return;
   delete runningPreview[tabId];
+  if (error?.slow) {
+    // Upwork asked to slow down: this job first in line again, a minute from now.
+    await mutate((ws) => {
+      const w = ws[tabId];
+      if (!w || w.previewing?.startedAt !== info.startedAt) return;
+      w.previewing = null;
+      w.queue = [entry, ...w.queue.filter((q) => q.id !== info.id)];
+      w.lastOpenAt = Date.now() + 60_000;
+    });
+    await log('error', `Upwork API: ${error.message}. ${info.title || info.id} is read again in a minute.`, { url: P.jobUrl(info.id) });
+    await chrome.alarms.create(`${WATCH_PUMP_ONCE}${tabId}`, { when: Date.now() + 65_000 });
+    return;
+  }
   if (!error?.fallback) return finishPreview(tabId, info, error, unmatched, false);
   const back = await mutate((ws) => {
     const w = ws[tabId];
@@ -914,6 +929,11 @@ async function apiRefresh(tabId) {
   const w = await getWatch(tabId);
   if (!w) return;
   const found = await apiSearch(tabId);
+  if (!found.ok && found.slow) {
+    // Upwork asks to slow down: no reload either (it would only ask more); the next check tries again.
+    await log('error', `Upwork API: ${found.why}. Nothing done this time; a longer “Check for new jobs every” is gentler.`, { url: w.url });
+    return;
+  }
   if (!found.ok) {
     const quiet = found.missing && w.apiMissingSaid;
     await mutate((ws) => {
@@ -935,11 +955,26 @@ async function apiRefresh(tabId) {
     ws[tabId].apiCheckedAt = Date.now();
     delete ws[tabId].apiMissingSaid;
   });
+  // Sorted by relevance, a new job can sit below the 50 Upwork sends: newest first is needed.
+  if (found.sort && !/recen|newest|date|posted|publish|create/i.test(found.sort)) {
+    await sayOnce(tabId, 'sortSaid', `Upwork API: ${pageLabel(w.url)} is sorted by “${found.sort}”, so a new job can be missed. Sort it by Most recent on Upwork (the watch follows the page).`);
+  }
   await enqueue(tabId, found.jobs.map((j) => ({ ...j, id: j.upworkId, full: true, api: true })));
   // New jobs and no job-details request to read them by: the page shows them, so their previews
   // can be read (and the preview's own request is seen for the next ones).
   const now = await getWatch(tabId);
   if (now?.queue.some((q) => q.api) && !(await detailsRequest()) && (await rulesOf(now)).openIn === 'preview') await showCards(tabId);
+}
+
+/** A note logged once per watched page (`flag` remembers it on the watch). */
+async function sayOnce(tabId, flag, text) {
+  const first = await mutate((ws) => {
+    const w = ws[tabId];
+    if (!w || w[flag]) return false;
+    w[flag] = true;
+    return true;
+  });
+  if (first) await log('info', text);
 }
 
 /** The watched page refreshed so the cards of jobs the API found are on it (at most once in 90 s). */

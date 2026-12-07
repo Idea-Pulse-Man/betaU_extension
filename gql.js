@@ -3,19 +3,23 @@
  *
  * Upwork's pages ask Upwork's API themselves: a search page sends
  * POST https://www.upwork.com/api/graphql/v1?alias=userJobSearch, a job's preview or page sends
- * another alias for the job's details. gql-hook.js notes those requests in the page, content.js
- * passes them here, and a watch whose refresh method is "Upwork API" sends them again from its tab
- * (signed in as the page is, in the page's own world):
- *   - the search, instead of reloading the page: new jobs come with their whole card data;
- *   - the job's details, with the job's id changed, instead of opening its preview or a tab:
- *     the job, the client's numbers and their whole history (reviews) in one answer.
+ * another alias for the job's details (and may ask the client's history apart). gql-hook.js notes
+ * those requests in the page, content.js passes them here, and a watch whose refresh method is
+ * "Upwork API" sends them again from its tab (signed in as the page is, in the page's own world):
+ *   - the search, instead of reloading the page, from its first page with 50 jobs: new jobs come
+ *     with their whole card data;
+ *   - the job's details, with the job's id changed, instead of opening its preview or a tab: the
+ *     job and the client's numbers; the client's history (reviews, for their name) from the same
+ *     answer, or from the page's own history request made for this job's client.
  * When one does not work (not seen yet, signed out, Cloudflare's check, another shape), the page's
  * own way is used, and the request the page then makes is noted again: it heals by itself.
  *
- * session `gql`: { search: { [tabId]: rec }, details: rec | null, seen: { [alias]: kind } },
- *   rec = { alias, url, method, headers, body, at, brokenAt? }. The headers (the page's sign-in)
- *   are kept only in this session's memory. local `gqlSamples`: { [alias]: a short copy of the
- *   answer, without headers }: the shapes Upwork sent, to read betaU's fields from.
+ * session `gql`: { search: { [tabId]: rec }, detailsBy: { [alias]: rec & { score, brokenAt? } },
+ *   history: rec & { used: { path: id } } | null, refs: [{ at, refs }], seen: { [alias]: kind } },
+ *   rec = { alias, url, method, headers, body, at }. The headers (the page's sign-in) are kept
+ *   only in this session's memory. local `gqlSamples`: a short copy of each search, details and
+ *   history answer (no headers), and the names of the other requests: Upwork's shapes, to read
+ *   betaU's fields from.
  */
 importScripts('lib/upwork-api.js');
 const U = self.BetaUApi;
@@ -24,13 +28,14 @@ const GQL_URL = /^https:\/\/www\.upwork\.com\/api\/graphql\//;
 const SAMPLES_MAX = 40;
 /** A details request that failed is not used again until the page makes a new one, or this long. */
 const DETAILS_RETRY_MS = 30 * 60_000;
+/** How many recent jobs' ids are kept to learn a history request by. */
+const REFS_MAX = 12;
 
 let gqlLock = Promise.resolve();
 /** One change of the notes at a time: `change(gql)` edits them in place and may return a result. */
 function withGql(change) {
   const run = gqlLock.then(async () => {
-    const { gql } = await session.get({ gql: null });
-    const g = { search: {}, details: null, seen: {}, ...(gql || {}) };
+    const g = await gqlNotes();
     const result = await change(g);
     await session.set({ gql: g });
     return result;
@@ -41,16 +46,32 @@ function withGql(change) {
 
 async function gqlNotes() {
   const { gql } = await session.get({ gql: null });
-  return { search: {}, details: null, seen: {}, ...(gql || {}) };
+  return { search: {}, detailsBy: {}, history: null, refs: [], seen: {}, ...(gql || {}) };
 }
 
-/** A search request fits the tab: on a search page only Upwork's job search (not "similar jobs" and the like). */
-function searchFits(tabUrl, alias) {
+const LIST_ALIAS = /search|feed/i;
+
+/**
+ * A list request fits the tab: on a search page only Upwork's job search; elsewhere (Find Work) a
+ * feed, and any other list only when the tab has no feed request yet.
+ */
+function searchFits(tabUrl, alias, was) {
   if (/\/search\/jobs|\/jobs\/search/.test(tabUrl || '')) return /search/i.test(alias);
-  return true;
+  if (LIST_ALIAS.test(alias)) return true;
+  return !was || was.alias === alias || !LIST_ALIAS.test(was.alias);
 }
 
-/** A request the page made (gql-hook.js → content.js): noted when it is a search or a job's details. */
+/** Which of the recent jobs' ids a history request carries: the best match { path: id }, or null. */
+function historyRefs(rec, refs) {
+  let best = null;
+  for (const entry of refs) {
+    const used = U.refsIn(rec, entry.refs);
+    if (Object.keys(used).length && (!best || Object.keys(used).length > Object.keys(best).length)) best = used;
+  }
+  return best;
+}
+
+/** A request the page made (gql-hook.js → content.js): noted when it is a search, a job's details or a client's history. */
 async function onGqlSeen(tab, rec, json) {
   if (!rec || typeof rec.url !== 'string' || !GQL_URL.test(rec.url) || !rec.alias) return;
   const ok = rec.status >= 200 && rec.status < 300 && json && json.data;
@@ -66,29 +87,48 @@ async function onGqlSeen(tab, rec, json) {
   const first = await withGql((g) => {
     const was = g.seen[keep.alias];
     if (kind !== 'other' || !was) g.seen[keep.alias] = kind;
-    if (kind === 'search' && tab?.id && searchFits(tab.url, keep.alias)) g.search[tab.id] = keep;
-    if (kind === 'details' && (!g.details || keep.at >= (g.details.at || 0) || g.details.brokenAt)) g.details = keep;
+    if (kind === 'search' && tab?.id && searchFits(tab.url, keep.alias, g.search[tab.id])) g.search[tab.id] = keep;
+    if (kind === 'details') {
+      const d = U.detailsFrom(json);
+      g.detailsBy[keep.alias] = { ...keep, score: U.detailsScore(d) };
+      g.refs = [{ at: keep.at, refs: U.refsOf(json) }, ...g.refs].slice(0, REFS_MAX);
+      // A history request seen before its job's details: learned now.
+      if (g.history && !g.history.used) {
+        const used = historyRefs(g.history, g.refs);
+        if (used) g.history.used = used;
+      }
+    }
+    if (kind === 'history') {
+      // Its job's details usually come just before it; when after, it is learned then (above).
+      const used = historyRefs(keep, g.refs);
+      if (used || !g.history?.used) g.history = { ...keep, ...(used ? { used } : {}) };
+    }
     return was !== kind && kind !== 'other' ? kind : null;
   });
-  if (json) await keepSample(keep, kind, rec.status, json);
-  if (first) await log('info', `Upwork API: found Upwork’s own ${first === 'search' ? 'job search' : 'job details'} request (alias=${keep.alias}).`);
+  await keepSample(keep, kind, rec.status, json);
+  const said = { search: 'job search', details: 'job details', history: 'client history' };
+  if (first) await log('info', `Upwork API: found Upwork’s own ${said[first]} request (alias=${keep.alias}).`);
 }
 
-/** A short copy of what Upwork answered (no sign-in, lists cut short), by alias. */
+/**
+ * What Upwork answered, kept short by alias: a copy (no sign-in, lists cut short) of a search,
+ * details or history answer; only the request's name and its answer's top names for any other
+ * (they can hold your messages or profile).
+ */
 async function keepSample(rec, kind, status, json) {
   const { gqlSamples = {} } = await local.get({ gqlSamples: {} });
   const was = gqlSamples[rec.alias];
-  // A search or details answer is kept once an hour at most (they come often).
+  // Kept once an hour at most (they come often).
   if (was && was.kind === kind && Date.now() - was.at < 60 * 60_000) return;
+  const known = kind !== 'other';
   gqlSamples[rec.alias] = {
     at: Date.now(),
     kind,
     status,
-    url: rec.url,
+    url: rec.url.split('?')[0] + (rec.alias ? `?alias=${rec.alias}` : ''),
     method: rec.method,
     headerNames: Object.keys(rec.headers || {}),
-    body: (rec.body || '').slice(0, 8000),
-    answer: U.sample(json),
+    ...(known ? { body: (rec.body || '').slice(0, 8000), answer: U.sample(json) } : { answerKeys: json?.data && typeof json.data === 'object' ? Object.keys(json.data).slice(0, 20) : [] }),
   };
   const keys = Object.keys(gqlSamples);
   if (keys.length > SAMPLES_MAX) {
@@ -98,29 +138,32 @@ async function keepSample(rec, kind, status, json) {
   await local.set({ gqlSamples });
 }
 
-/** A job-details request that can be used now. */
+const usable = (rec) => rec && !(rec.brokenAt && Date.now() - rec.brokenAt < DETAILS_RETRY_MS);
+
+/** The job-details request to use now: the one whose answer holds the most (job text, client, history), then the newest. */
 async function detailsRequest() {
-  const { details } = await gqlNotes();
-  if (!details) return null;
-  if (details.brokenAt && Date.now() - details.brokenAt < DETAILS_RETRY_MS) return null;
-  return details;
+  const all = Object.values((await gqlNotes()).detailsBy).filter(usable);
+  all.sort((a, b) => (b.score || 0) - (a.score || 0) || b.at - a.at);
+  return all[0] || null;
 }
 
-/** The details request failed: not used again until the page makes a new one (a preview read the page's way does). */
-async function detailsBroken() {
+/** That details request failed: not used again until the page makes it anew (a preview read the page's way does), or 30 min. */
+async function detailsBroken(alias) {
   await withGql((g) => {
-    if (g.details) g.details.brokenAt = Date.now();
+    if (g.detailsBy[alias]) g.detailsBy[alias].brokenAt = Date.now();
   });
 }
 
 /**
  * In the Upwork tab's own world: the request sent again, signed in as the page is (its cookies,
  * and the headers it sent: the page's newer ones for the same request, its newer XSRF cookie).
+ * Refused as signed out: once more with the newest sign-in the page used for any request.
  * { status, json } | { status: 0, error } | { status, cloudflare: true }.
  */
 async function replayGql(rec) {
   const store = window[Symbol.for('betaU.gql')];
-  const own = store && store.records && store.records[rec.alias];
+  const records = (store && store.records) || {};
+  const own = records[rec.alias];
   const headers = { ...(rec.headers || {}) };
   if (own && own.at > (rec.at || 0)) Object.assign(headers, own.headers || {});
   for (const name of Object.keys(headers)) {
@@ -128,14 +171,27 @@ async function replayGql(rec) {
   }
   const xsrf = (document.cookie.match(/(?:^|;\s*)XSRF-TOKEN=([^;]+)/) || [])[1];
   if (xsrf) for (const name of Object.keys(headers)) if (/csrf|xsrf/i.test(name)) headers[name] = decodeURIComponent(xsrf);
-  try {
-    const res = await fetch(rec.url, { method: rec.method || 'POST', headers, body: rec.method === 'GET' ? undefined : rec.body, credentials: 'include' });
+  const send = async (h) => {
+    const res = await fetch(rec.url, { method: rec.method || 'POST', headers: h, body: rec.method === 'GET' ? undefined : rec.body, credentials: 'include' });
     const text = await res.text();
     let json = null;
     try {
       json = JSON.parse(text);
     } catch {}
     return { status: res.status, json, cloudflare: !json && /just a moment|cf-chl|challenge-platform|verify you are human/i.test(text.slice(0, 6000)) };
+  };
+  try {
+    let out = await send(headers);
+    if (out.status === 401 || out.status === 403) {
+      const auth = Object.keys(headers).find((k) => /^authorization$/i.test(k));
+      const newest = Object.values(records)
+        .filter((r) => r && r.headers)
+        .sort((a, b) => b.at - a.at)
+        .map((r) => Object.entries(r.headers).find(([k]) => /^authorization$/i.test(k)))
+        .find(Boolean);
+      if (auth && newest && newest[1] !== headers[auth]) out = await send({ ...headers, [auth]: newest[1] });
+    }
+    return out;
   } catch (error) {
     return { status: 0, error: String((error && error.message) || error) };
   }
@@ -154,21 +210,22 @@ async function sendAgain(tabId, rec) {
   if (r.cloudflare) return { ok: false, why: 'Cloudflare’s check', cloudflare: true };
   if (!r.status) return { ok: false, why: r.error || 'no answer' };
   if (r.status === 401 || r.status === 403) return { ok: false, why: `Upwork answered ${r.status} (the page’s sign-in has expired)`, expired: true };
+  if (r.status === 429) return { ok: false, why: 'Upwork answered 429 (too many requests: slow the watch down)', slow: true };
   if (r.status < 200 || r.status >= 300) return { ok: false, why: `Upwork answered ${r.status}` };
   const errors = U.errorsOf(r.json);
   if (!r.json?.data) return { ok: false, why: errors || 'Upwork’s answer had no data', expired: /auth|token|unauthori|permission|forbidden/i.test(errors) };
   return { ok: true, json: r.json, errors };
 }
 
-/** The watched page's own search, sent again: { ok, jobs } or { ok: false, why, missing? }. */
+/** The watched page's own search, sent again from its first page: { ok, jobs, sort } or { ok: false, why, missing? }. */
 async function apiSearch(tabId) {
   const rec = (await gqlNotes()).search[tabId];
   if (!rec) return { ok: false, missing: true, why: 'the page’s own job search was not seen yet' };
-  const r = await sendAgain(tabId, rec);
+  const r = await sendAgain(tabId, U.firstPage(rec));
   if (!r.ok) return r;
   const jobs = U.searchJobsFrom(r.json);
   if (!jobs.length && r.errors) return { ok: false, why: r.errors };
-  return { ok: true, jobs };
+  return { ok: true, jobs, sort: U.sortOf(rec) };
 }
 
 const fallback = (message) => Object.assign(new Error(message), { fallback: true });
@@ -176,6 +233,16 @@ const sameTitle = (a, b) => {
   const n = (s) => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 40);
   return !a || !b || n(a) === n(b);
 };
+
+/** The client's history for this job, by the page's own history request made for this job's client: [] when it cannot be. */
+async function apiHistory(tabId, detailsJson) {
+  const { history } = await gqlNotes();
+  if (!history?.used) return [];
+  const req = U.swapRefs(history, history.used, U.refsOf(detailsJson));
+  if (!req) return [];
+  const r = await sendAgain(tabId, U.firstPage(req));
+  return r.ok ? U.historyFrom(r.json) : [];
+}
 
 /**
  * One queued job read by Upwork's API (its details request, with its id), as a job tab would give
@@ -188,36 +255,42 @@ async function readJobFromApi(tabId, entry) {
   if (!rec) throw fallback('no job-details request seen yet');
   const req = U.swapJobId(rec, { id: entry.id, uid: entry.uid });
   if (!req) {
-    await detailsBroken();
+    await detailsBroken(rec.alias);
     throw fallback('the job-details request has no job id betaU can change');
   }
   const r = await sendAgain(tabId, req);
   if (!r.ok) {
-    if (r.expired || !r.cloudflare) await detailsBroken();
+    // Too many requests: the same job again a minute later, by the API (the page's way would ask Upwork as much).
+    if (r.slow) throw Object.assign(new Error(r.why), { slow: true });
+    // Cloudflare's check: the request is fine, only this time is not.
+    if (!r.cloudflare) await detailsBroken(rec.alias);
     throw fallback(r.why);
   }
-  const d = U.detailsFrom(r.json);
+  let d = U.detailsFrom(r.json);
   if (!d || !d.job.title) {
-    await detailsBroken();
+    await detailsBroken(rec.alias);
     throw fallback('Upwork’s answer had no job');
   }
   if ((d.job.upworkId && d.job.upworkId !== entry.id) || (!d.job.upworkId && !sameTitle(d.job.title, entry.title))) {
-    await detailsBroken();
+    await detailsBroken(rec.alias);
     throw fallback(`Upwork answered another job (${d.job.title})`);
   }
+  // The client's reviews: in the answer, or asked apart as the page does.
   const card = entry.data || {};
+  const hadReviews = Number(d.job.clientReviews ?? card.clientReviews) > 0;
+  if (!d.reviews && hadReviews) d = U.withHistory(d, await apiHistory(tabId, r.json));
   const job = P.merge(d.job, card);
   job.upworkId = entry.id;
   job.url = P.jobUrl(entry.id);
   if (d.context.about || d.context.reviews) job.context = { about: d.context.about, reviews: d.context.reviews };
   job.extras = { ...(card.extras || {}), ...d.extras };
-  return job;
+  return { job, reviewsMissing: hadReviews && !d.reviews };
 }
 
 /** For the dashboard: what the API way of a watched page has seen. */
 async function apiState(tabId) {
   const g = await gqlNotes();
-  return { search: Boolean(g.search[tabId]), details: Boolean(g.details && !(g.details.brokenAt && Date.now() - g.details.brokenAt < DETAILS_RETRY_MS)) };
+  return { search: Boolean(g.search[tabId]), details: Boolean(await detailsRequest()), history: Boolean(g.history?.used) };
 }
 
 chrome.runtime.onMessage.addListener((message, sender) => {
