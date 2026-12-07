@@ -286,9 +286,12 @@ async function waitBeforeSave(item) {
 /** Upwork's "Individual" (a personal account) and the like: no company (1.8.7). */
 const NOT_A_COMPANY =
   /^(?:an? )?(?:individual(?: client)?|private(?: client| person| individual)?|personal|self[- ]employed|freelancer?|independent|confidential|undisclosed|not (?:specified|disclosed|given)|n\/?a|none|unknown|stealth(?: startup| mode)?)$/i;
+/** Upwork's company size, not a name: "Small company (2-9 people)", "Mid-sized company", "Large company" (1.8.8). */
+const COMPANY_SIZE =
+  /^(?:an? )?(?:(?:very )?(?:small|mid-?sized?|medium(?:-sized)?|large|big|tiny)(?: (?:company|business|team|firm|agency|organi[sz]ation))?|enterprise|startup|start-up|smb|sme)(?:\s*\(.*\))?$/i;
 const realCompany = (name) => {
   const text = String((name && typeof name === 'object' ? name.value : name) ?? '').trim().replace(/[.!]+$/, '');
-  return text && !NOT_A_COMPANY.test(text) ? text : '';
+  return text && !NOT_A_COMPANY.test(text) && !COMPANY_SIZE.test(text) ? text : '';
 };
 
 /** The job page names nobody: no name, no company ("Individual" is none); a city or country at most. */

@@ -76,3 +76,9 @@ test('1.8.7: Upwork\'s "Individual" is not sent as the company', () => {
   assert.equal(job.clientCompany, undefined);
   assert.equal(P.merge({ title: 'X', description: 'Y', clientCompany: 'Zyntra' }).clientCompany, 'Zyntra');
 });
+
+test('1.8.8: Upwork\'s company size is not sent as the company', () => {
+  assert.equal(P.merge({ title: 'X', description: 'Y', clientCompany: 'Small company' }).clientCompany, undefined);
+  assert.equal(P.merge({ title: 'X', description: 'Y', clientCompany: 'Mid-sized company (10-99 people)' }).clientCompany, undefined);
+  assert.equal(P.merge({ title: 'X', description: 'Y', clientCompany: 'Small Batch Coffee' }).clientCompany, 'Small Batch Coffee');
+});

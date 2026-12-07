@@ -54,3 +54,9 @@ test('1.8.7: "Individual" is no company, on the page or in the answer', () => {
   assert.equal(foundNothing(answer({ company: { name: 'Individual' } }), {}), true);
   assert.equal(foundNothing(answer({ company: { name: 'Zyntra' } }), { clientCompany: 'Individual' }), false);
 });
+
+test('1.8.8: a company size is no company', () => {
+  assert.equal(pageKnowsNobody({ clientCompany: 'Small company' }), true);
+  assert.equal(pageKnowsNobody({ clientCompany: 'Large company (1,000+ people)' }), true);
+  assert.equal(foundNothing(answer({ company: { name: 'Small company' } }), {}), true);
+});
