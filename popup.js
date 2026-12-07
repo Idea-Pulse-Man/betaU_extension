@@ -102,7 +102,7 @@ const TAB_CHOICES = [1, 2, 3, 4, 5];
 /** Seconds between two jobs; 4 is the shortest ("At once"). */
 const GAP_CHOICES = [4, 10, 30, 60, 120, 300];
 const OPEN_IN = [['preview', 'Preview (no tab)'], ['tab', 'New tab']];
-const METHODS = [['page', 'Whole page'], ['soft', 'Search box ( / )']];
+const METHODS = [['page', 'Whole page'], ['soft', 'Search box ( / )'], ['api', 'Upwork API']];
 const OPEN_IN_HELP = {
   preview: 'betaU clicks the job’s card on the page, reads the full job from the preview Upwork opens (details, client, reviews), saves it and closes the preview. No job tab. A preview that does not open: that job is read in a new tab.',
   tab: 'Each job opens in its own tab, is read and saved, then the tab is closed.',
@@ -110,6 +110,7 @@ const OPEN_IN_HELP = {
 const METHOD_HELP = {
   page: 'The page is reloaded, as when you press F5.',
   soft: 'betaU writes “/” (next time “\\”) at the end of the page’s search box and presses Enter: Upwork searches again without a reload. The Find Work feed has no search box, so it is reloaded.',
+  api: 'No reload: betaU sends the page’s own Upwork search again from its tab (https://www.upwork.com/api/graphql/v1?alias=userJobSearch, signed in as the page is) and reads each new job by Upwork’s own job-details request: no preview, no job tab, the client’s whole history in one answer. betaU learns both requests from the page: the first check searches once by the search box, and the first job is read in its preview. When the API does not work (signed out, Cloudflare’s check), that check or that job goes the page’s way.',
 };
 const gapName = (s) => (s <= 4 ? 'At once' : s < 60 ? `${s} s` : s % 60 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${s / 60} min`);
 
@@ -117,8 +118,8 @@ const gapName = (s) => (s <= 4 ? 'At once' : s < 60 ? `${s} s` : s % 60 ? `${Mat
 function rulesSay(r) {
   return [
     r.openIn === 'preview' ? 'Preview' : `New tab${r.maxTabs > 1 ? ` ×${r.maxTabs}` : ''}`,
-    `refresh ${r.reloadMinutes} min`,
-    r.refreshMethod === 'soft' ? 'search box' : 'whole page',
+    `${r.refreshMethod === 'api' ? 'check' : 'refresh'} ${r.reloadMinutes} min`,
+    r.refreshMethod === 'api' ? 'Upwork API' : r.refreshMethod === 'soft' ? 'search box' : 'whole page',
     `next job ${gapName(r.openGapSeconds).toLowerCase()}`,
   ].join(' · ');
 }
@@ -154,7 +155,7 @@ function rulesEditor(r, onChange) {
     el(
       'div',
       { class: 'rule' },
-      el('div', { class: 'fp-label' }, 'Refresh the page every'),
+      el('div', { class: 'fp-label' }, r.refreshMethod === 'api' ? 'Check for new jobs every' : 'Refresh the page every'),
       el('div', { class: 'row' }, el('div', { class: 'grow' }, segments(RELOAD_CHOICES.map((v) => [v, `${v} min`]), r.reloadMinutes, (v) => onChange({ reloadMinutes: v }))), other(r.reloadMinutes, RELOAD_CHOICES, { min: 2, max: 240, unit: 'min', label: 'Refresh every, minutes' }, (v) => onChange({ reloadMinutes: v }))),
     ),
     el('div', { class: 'rule' }, el('div', { class: 'fp-label' }, 'Refresh method'), segments(METHODS, r.refreshMethod, (v) => onChange({ refreshMethod: v })), el('p', { class: 'fp-help' }, METHOD_HELP[r.refreshMethod])),
@@ -214,7 +215,7 @@ function drawWatches(watches) {
   }
   box.replaceChildren(
     ...watches.map((w) => {
-      const state = w.cloudflare ? ['warn', 'Waiting for Cloudflare’s check on that page'] : w.previewing ? ['busy', `Reading: ${w.previewing}`] : w.queued || w.opened ? ['busy', `${w.queued} job${w.queued === 1 ? '' : 's'} to read`] : ['ok', `Up to date · next refresh ${w.nextRefreshAt ? inMinutes(w.nextRefreshAt) : 'soon'}`];
+      const state = w.cloudflare ? ['warn', 'Waiting for Cloudflare’s check on that page'] : w.previewing ? ['busy', `Reading: ${w.previewing}`] : w.queued || w.opened ? ['busy', `${w.queued} job${w.queued === 1 ? '' : 's'} to read`] : ['ok', `Up to date · next ${w.api ? 'check' : 'refresh'} ${w.nextRefreshAt ? inMinutes(w.nextRefreshAt) : 'soon'}`];
       const rules = el('details', { class: 'watch-rules' }, el('summary', {}, el('span', { class: 'fp-chev' }, '▾'), el('b', {}, 'Watch rules'), el('span', { class: 'muted small' }, rulesSay(w.rules))), rulesEditor(w.rules, async (changes) => {
         const result = await send({ type: 'betaU:watch-rules', tabId: w.tabId, rules: changes });
         if (result?.ok === false) alert(result.error);
@@ -245,9 +246,24 @@ function drawWatches(watches) {
           [['saved', w.saved], ['waiting', w.queued], ['reading', w.opened], ['no match', w.unmatched ?? 0], ['failed', w.failed]].map(([name, n]) => el('div', { class: n && name === 'failed' ? 'bad' : '' }, el('b', {}, n), name)),
         ),
         el('div', { class: 'muted small' }, `Watching since ${time(w.startedAt)}`),
+        w.api ? apiLine(w.api) : null,
         rules,
       );
     }),
+  );
+}
+
+/** 1.9.0: what the "Upwork API" way has learned from the page, and its last check. */
+function apiLine(a) {
+  const part = (ok, yes, no) => el('span', { class: ok ? 'api-ok' : 'api-no' }, ok ? `✓ ${yes}` : `… ${no}`);
+  return el(
+    'div',
+    { class: 'muted small api-line' },
+    'Upwork API: ',
+    part(a.search, 'job search', 'job search not seen yet (the next check searches once by the search box)'),
+    ' · ',
+    part(a.details, 'job details', 'job details not seen yet (the next new job is read in its preview)'),
+    a.checkedAt ? ` · checked ${time(a.checkedAt)}` : '',
   );
 }
 

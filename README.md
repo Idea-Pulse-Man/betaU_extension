@@ -31,7 +31,7 @@ The romva address is `https://romva.space`. To use a local server, open **Server
 | Watch pages | 1.8.0: **several pages at once** (up to 6), each with its own Watch rules. Open an Upwork search (set Upwork's own filters there: keywords, category, budget…) or a Find Work page, then press the **romva button** on that page (blue ring: not watched; green with a live dot: watched, click to stop) or **Alt+W**, or press **Watch** next to it under *Pick a page to watch* on the dashboard (the betaU icon opens it). betaU reads each new job that matches your filters (in its preview by default: no job tab), saves it, and refreshes the page every few minutes. Changing Upwork's filters on a watched page: the watch follows the new address. A job on two watched pages is read once. **Stop** on the page's card (or **Stop all**), the romva button, or close that tab. **Open an Upwork search with my filters** opens one, not watched yet |
 | Waiting jobs | Dashboard → **Waiting jobs** (1.6.8, shown when any wait): each job's title (a link to it on Upwork), what it waits for (*to open*: the watch has not opened it yet; *waiting for / asking Gemini*: read, its quick find in betaU's window; *romva asking …*: the quick find with your API key), and **Remove**: not opened or saved, and kept as seen so the watch does not queue it again (the one asked now has its AI window closed) |
 | Filters | Dashboard → the **Filters** sidebar on the left (saved as you change it). A watch saves only the jobs that match. they are shared by every watched page |
-| Watch rules | Each watched page's card → **Watch rules** (1.8.0: per page; *Rules for new pages* = what a page starts with): read each new job in **Preview (no tab)** (default, 1.7.0) or **New tab**; refresh the watched page every 2 / 5 / 10 / 15 / 30 / 60 minutes or any other (2–240, default 10); job tabs open at once 1–5 (default 1; New tab only); open the next job (tab) every 4 s (at once) / 10 s / 30 s / 1 / 2 / 5 min or any other (4–600 s), e.g. 5 tabs, one a minute = 5 jobs over 5 minutes; refresh method **Whole page** (reload) or **Search box ( / )** (1.6.3: betaU writes `/`, next time ``, at the end of the search page's search box and presses Enter, so Upwork searches again without a reload; Upwork ignores the sign; if the search does not start, the same search is loaded as an address; the Find Work feed has no search box, so it is reloaded) |
+| Watch rules | Each watched page's card → **Watch rules** (1.8.0: per page; *Rules for new pages* = what a page starts with): read each new job in **Preview (no tab)** (default, 1.7.0) or **New tab**; refresh the watched page every 2 / 5 / 10 / 15 / 30 / 60 minutes or any other (2–240, default 10); job tabs open at once 1–5 (default 1; New tab only); open the next job (tab) every 4 s (at once) / 10 s / 30 s / 1 / 2 / 5 min or any other (4–600 s), e.g. 5 tabs, one a minute = 5 jobs over 5 minutes; refresh method **Whole page** (reload) or **Search box ( / )** (1.6.3: betaU writes `/`, next time ``, at the end of the search page's search box and presses Enter, so Upwork searches again without a reload; Upwork ignores the sign; if the search does not start, the same search is loaded as an address; the Find Work feed has no search box, so it is reloaded), or **Upwork API** (1.9.0: the page's own search and job-details requests sent again, no reload, no preview; see below) |
 | Proposal steps | 1.8.3: romva's job page → **Proposal** tab. A step that runs in the AI's window (not on an API key) is asked here, like Find people: in a temporary chat, with the AI's web search **off** (romva says so; step 1 only searches when its switch is on, on My profile → AI per method). The log says *Proposal step 2 (Claude)*. **Run all**'s later steps open in a window that does not take the focus |
 | Screening questions | 1.8.5: each saved job also sends the questions Upwork asks with a proposal ("You will be asked to answer the following questions…"), from Upwork's own data or the page's text; none read = "none". romva's proposal step 2 answers them after the cover letter. Jobs saved before 1.8.5: open the job on Upwork and save it again |
 
@@ -217,6 +217,31 @@ background keeps the time for the waits there.
 Tested on a stand-in search page in headless Chrome (real content.js and background.js), not yet on live Upwork:
 Upwork's preview panel and its close button were matched from the user's screenshot.
 
+## Refresh method "Upwork API" (1.9.0)
+
+Upwork's search page asks Upwork's API itself: `POST https://www.upwork.com/api/graphql/v1?alias=userJobSearch`,
+signed in as you (your cookies, and the headers the page sends). A job's preview or page makes another request for the
+job's details. With the watch rule **Refresh method → Upwork API**, betaU sends those same requests again from the
+watched tab, in the page's own world, instead of reloading the page and clicking each job:
+
+1. every *Check for new jobs every …* minutes: the page's own search request again. Nothing new: nothing happens on the
+   page (no reload, so no Cloudflare check on it). New jobs come with their whole card data and go through the filters
+   on the card, as before;
+2. each new job that matches: the page's own job-details request, with that job's id. The answer has the job, the
+   client's numbers and their whole history (the reviews, for the client's name), and is saved like a job read in its
+   preview (filters, quick find, romva). No preview, no job tab.
+
+betaU learns both requests from the page (`gql-hook.js` notes them in the page; the sign-in headers are kept only in
+Chrome's session memory, never on disk). The dashboard's watched page says what it has seen: *Upwork API: ✓ job
+search · ✓ job details*. Not seen yet, the page's way is used once: the first check searches by the search box, the
+first new job is read in its preview; the requests the page makes then are used from then on. A request that stops
+working (signed out, Cloudflare's check, an expired sign-in) goes the page's way for that check or that job, and heals
+by itself when the page makes the request again.
+
+A short copy of each kind of answer (no headers, lists cut to 3) is kept in `chrome.storage.local` `gqlSamples`, to
+check betaU's reading of Upwork's fields against the live shapes. `lib/upwork-api.js` reads the answers;
+`test/api.test.mjs` tests it on the shapes known so far.
+
 ## The watch and Telegram
 
 While a page is watched, betaU tells romva every minute (`POST /api/upwork/watch`), and once when it stops. A stop you
@@ -237,6 +262,7 @@ node --test test/*.test.mjs
 | `background.js` | Sign-in with a token, reading and saving a job |
 | `watch.js` | Watching pages (1.8.0: several, each with its own rules): cards, filters on the card, preview or tab, refresh, Cloudflare, Alt+W |
 | `content.js`, `content.css` | On upwork.com: the Save button, the job's visible details, a page's job links |
+| `gql-hook.js`, `gql.js`, `lib/upwork-api.js` | 1.9.0, refresh method "Upwork API": the page's own Upwork API requests noted (page world), sent again from the watched tab, their answers read |
 | `lib/upwork-parse.js` | Reading a job from Upwork's data and from its text; shared by both |
 | `lib/filter.js` | The filter options, checking a job against them, and the Upwork search link |
 | `lib/reviews.js` | Opens every review of the client ("View more") before a job is read |

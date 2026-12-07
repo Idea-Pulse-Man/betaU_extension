@@ -264,3 +264,8 @@ body.dashboard { padding: 0 1.5vw 32px; }
 .middle .stats div { font-size: 13.5px; padding: 7px 2px; }
 .middle .stats b { font-size: 21px; }
 .middle .footer-links { font-size: 15.5px; }
+
+/* 1.9.0: the "Upwork API" line of a watched page */
+.api-line { margin-top: 4px; }
+.api-line .api-ok { color: var(--ok, #1f9d55); }
+.api-line .api-no { color: var(--warn); }

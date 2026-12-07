@@ -25,6 +25,10 @@
  * - While a page is watched, romva hears from betaU every minute (POST
  *   /api/upwork/watch), and once when the watch stops: a stop the user did not
  *   ask for (the tab closed, signed out of Upwork) is a Telegram alert there.
+ * - gql.js (1.9.0): the refresh method "Upwork API": the page's own Upwork
+ *   search (POST /api/graphql/v1?alias=userJobSearch) and a job's details
+ *   request are sent again from the watched tab, instead of reloading the page
+ *   and opening each job; the page's way when that does not work.
  * - ai.js: an AI asked in a new window: the quick find of a job betaU read,
  *   before it is saved (saveTab), and a search the user started on romva.
  *   Reading jobs uses no AI.
@@ -67,7 +71,8 @@ async function settings() {
     reloadMinutes: Math.min(240, Math.max(2, Number(s.reloadMinutes) || 10)),
     // Watch rules (1.6.2): seconds between opening two job tabs, and how the watched page is refreshed.
     openGapSeconds: Math.min(600, Math.max(OPEN_GAP_MS / 1000, Math.round(Number(s.openGapSeconds)) || OPEN_GAP_MS / 1000)),
-    refreshMethod: s.refreshMethod === 'soft' ? 'soft' : 'page',
+    // 1.9.0: 'api' sends the page's own Upwork search again (gql.js) instead of reloading it.
+    refreshMethod: ['soft', 'api'].includes(s.refreshMethod) ? s.refreshMethod : 'page',
     // 1.7.0: read each job in its preview on the watched page (the user's choice), or in a new tab.
     openIn: s.openIn === 'tab' ? 'tab' : 'preview',
   };
@@ -355,17 +360,28 @@ async function withAllReviews(tabId, job, hint = null) {
  *    (or why there is none). romva asks nothing more for it.
  */
 async function saveTab(tabId, source, hint = null) {
-  let job = await readJob(tabId, hint);
+  const job = await readJob(tabId, hint);
   const problem = P.problem(job);
   if (problem) throw new Error(problem);
   // A watch's preview (1.7.0): the panel must show the job whose card was clicked.
   if (hint?.id && job.upworkId !== hint.id) throw new Error(`the preview showed another job (${job.title || job.upworkId})`);
+  return saveJob(job, source, { tabId, hint });
+}
+
+/**
+ * A job read (on a tab, or by Upwork's API, 1.9.0) saved as above from step 2 on. `tabId`: the
+ * tab it was read on, whose client reviews are opened in full; none for one read by the API
+ * (its answer has the whole history).
+ */
+async function saveJob(job, source, { tabId = null, hint = null } = {}) {
+  const problem = P.problem(job);
+  if (problem) throw new Error(problem);
   // A watch skips a job that does not match before anything costly: no AI, nothing to romva.
   // Saved by hand, it is saved all the same (the user's choice, 1.6.0); the toast says why it does not match.
   const unmatched = F.check(job, await currentFilter());
   if (unmatched && source === 'watch') return { job, unmatched };
   const mismatch = unmatched || null;
-  job = await withAllReviews(tabId, job, hint);
+  if (tabId) job = await withAllReviews(tabId, job, hint);
   const { ask, why } = await quickFindAsk(job);
   if (why === 'key') {
     // With the user's API key (1.6.7): romva asks before the save too (ai.js startApiRun), so a watch's
@@ -449,6 +465,8 @@ async function saveFromUser(tabId) {
 // ------------------------------------------------------------------ watching pages (watch.js, 1.8.0: several at once)
 
 importScripts('watch.js');
+// Upwork's own API from the watched tab (1.9.0): the refresh method "Upwork API".
+importScripts('gql.js');
 
 /**
  * The toolbar icon opens betaU's dashboard as a full tab (1.5.3; it was a side
@@ -477,6 +495,8 @@ async function intoOpenTabs() {
     if (!tab.id || tab.discarded) continue;
     try {
       await chrome.scripting.insertCSS({ target: { tabId: tab.id }, files: ['content.css'] });
+      // 1.9.0: the page's own API requests are noted from now on (its earlier ones were not seen).
+      await chrome.scripting.executeScript({ target: { tabId: tab.id }, world: 'MAIN', files: ['gql-hook.js'] }).catch(() => undefined);
       await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['lib/upwork-parse.js', 'lib/reviews.js', 'content.js'] });
     } catch {
       // A tab that cannot take it (still loading, an error page): its next load does.

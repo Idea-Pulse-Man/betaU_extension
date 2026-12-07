@@ -11,10 +11,15 @@
  * (1.7.1); the jobs that match are read one by one, in the page's preview (1.7.0, no job tab)
  * or in new tabs, and saved (background.js saveTab); the page is refreshed every few minutes.
  *
+ * 1.9.0, refresh method "Upwork API" (gql.js): the page's own search request is sent again from its
+ * tab instead of a reload, and each new job is read by its details request (no preview, no tab).
+ * When that does not work, the page's own way is used for that job (or that refresh).
+ *
  * session `watches`: { [tabId]: { tabId, windowId, url, startedAt, saved, failed, unmatched,
- *   rules, queue: [{ id, url, title, inTab? }], open: { [jobTabId]: { id, title, openedAt,
- *   cloudflareAt?, cloudflareRetry? } }, lastOpenAt, previewing: { id, title, startedAt } | null,
- *   cloudflareAt? } }. Every change goes through mutate(), one at a time.
+ *   rules, queue: [{ id, url, title, inTab?, api?, uid?, data?, apiFailed? }], open: { [jobTabId]:
+ *   { id, title, openedAt, cloudflareAt?, cloudflareRetry? } }, lastOpenAt, previewing: { id,
+ *   title, startedAt, api?, waitCard? } | null, cloudflareAt?, apiCheckedAt?, apiMissingSaid?,
+ *   shownAt? } }. Every change goes through mutate(), one at a time.
  */
 
 const MAX_WATCHES = 6;
@@ -59,7 +64,7 @@ async function rulesOf(w) {
   return {
     openIn: r.openIn === 'tab' ? 'tab' : 'preview',
     reloadMinutes: Math.min(240, Math.max(2, Math.round(Number(r.reloadMinutes)) || 10)),
-    refreshMethod: r.refreshMethod === 'soft' ? 'soft' : 'page',
+    refreshMethod: ['soft', 'api'].includes(r.refreshMethod) ? r.refreshMethod : 'page',
     maxTabs: Math.min(5, Math.max(1, Math.round(Number(r.maxTabs)) || 1)),
     openGapSeconds: Math.min(600, Math.max(OPEN_GAP_MS / 1000, Math.round(Number(r.openGapSeconds)) || OPEN_GAP_MS / 1000)),
   };
@@ -115,8 +120,8 @@ async function startWatch(tabId) {
   await chrome.alarms.create(`${WATCH_RELOAD}${tabId}`, { periodInMinutes: rules.reloadMinutes });
   await chrome.alarms.create(PUMP_ALARM, { periodInMinutes: 1 });
   const filters = F.summary(await currentFilter());
-  const how = rules.openIn === 'preview' ? 'each job read in its preview' : 'each job read in a new tab';
-  await log('info', `Watching ${pageLabel(url)} (refresh every ${rules.reloadMinutes} min, ${how}). ${filters.length ? `Filters: ${filters.join(', ')}.` : 'No filters: every new job.'}`, { url });
+  const how = rules.refreshMethod === 'api' ? 'Upwork API: the page’s own search and each job’s details' : rules.openIn === 'preview' ? 'each job read in its preview' : 'each job read in a new tab';
+  await log('info', `Watching ${pageLabel(url)} (${rules.refreshMethod === 'api' ? 'check' : 'refresh'} every ${rules.reloadMinutes} min, ${how}). ${filters.length ? `Filters: ${filters.join(', ')}.` : 'No filters: every new job.'}`, { url });
   void watchBeat(true);
   tellPage(tabId, true);
   await collect(tabId);
@@ -216,6 +221,7 @@ async function watchesForDashboard() {
   for (const w of Object.values(await allWatches())) {
     const alarm = await chrome.alarms.get(`${WATCH_RELOAD}${w.tabId}`).catch(() => null);
     const tab = await chrome.tabs.get(w.tabId).catch(() => null);
+    const rules = await rulesOf(w);
     out.push({
       tabId: w.tabId,
       url: w.url,
@@ -230,7 +236,9 @@ async function watchesForDashboard() {
       previewing: w.previewing ? w.previewing.title || w.previewing.id : null,
       cloudflare: Boolean(w.cloudflareAt || Object.values(w.open).some((o) => o.cloudflareAt)),
       nextRefreshAt: alarm?.scheduledTime || null,
-      rules: await rulesOf(w),
+      rules,
+      // 1.9.0: what the "Upwork API" way has seen for this page.
+      api: rules.refreshMethod === 'api' ? { ...(await apiState(w.tabId)), checkedAt: w.apiCheckedAt || null } : null,
     });
   }
   return out.sort((a, b) => a.startedAt - b.startedAt);
@@ -314,8 +322,9 @@ async function addToQueue(tabId, cards) {
   const found = cards.filter((c) => c?.id && !seen[c.id] && !unmatched[c.id] && !busy.has(c.id));
   if (!found.length) return;
   // 1.7.1: each card with the page's own data for its job, so the filters see the whole card first.
-  const data = await cardData(tabId, found.map((c) => c.id));
-  const fresh = found.map((c) => (data[c.id] ? { ...c, ...P.fromSearchJob(data[c.id]), id: c.id, full: true } : c));
+  // 1.9.0: a card from Upwork's API answer has it already.
+  const data = await cardData(tabId, found.filter((c) => !c.full).map((c) => c.id));
+  const fresh = found.map((c) => (!c.full && data[c.id] ? { ...c, ...P.fromSearchJob(data[c.id]), id: c.id, full: true } : c));
   const why = new Map(fresh.map((c) => [c.id, F.check(c, filter, { card: true, full: Boolean(c.full) })]));
   const matching = fresh.filter((c) => !why.get(c.id));
   const out = fresh.filter((c) => why.get(c.id));
@@ -324,7 +333,7 @@ async function addToQueue(tabId, cards) {
     if (!w) return false;
     const inLine = new Set(w.queue.map((q) => q.id));
     w.unmatched += out.length;
-    w.queue = [...w.queue, ...matching.filter((c) => !inLine.has(c.id)).map((c) => ({ id: c.id, url: P.jobUrl(c.id), title: c.title || '' }))];
+    w.queue = [...w.queue, ...matching.filter((c) => !inLine.has(c.id)).map(queueEntry)];
     return true;
   });
   if (!kept) return;
@@ -337,6 +346,14 @@ async function addToQueue(tabId, cards) {
     await log('info', `Skipped from the card: ${shown.join(' · ')}${out.length > 5 ? ` · and ${out.length - 5} more` : ''}`);
   }
   void pump(tabId);
+}
+
+/** A job to read, as queued: one found by Upwork's API keeps its card data (1.9.0). */
+function queueEntry(c) {
+  const entry = { id: c.id, url: P.jobUrl(c.id), title: c.title || '' };
+  if (!c.api) return entry;
+  const { id, full, api, uid, ...data } = c;
+  return { ...entry, api: true, ...(uid ? { uid } : {}), data };
 }
 
 /**
@@ -465,7 +482,10 @@ async function pump(tabId) {
       const rules = await rulesOf(fresh);
       const [head] = fresh.queue;
       if (!head) return;
-      const viaPreview = rules.openIn === 'preview' && !head.inTab;
+      // 1.9.0: a job Upwork's API found is read by its details request, one at a time like a preview.
+      const apiReady = rules.refreshMethod === 'api' && Boolean(await detailsRequest());
+      const byApi = (job) => apiReady && job.api && !job.apiFailed && !job.inTab;
+      const viaPreview = byApi(head) || (rules.openIn === 'preview' && !head.inTab);
       if (viaPreview ? fresh.previewing : Object.keys(fresh.open).length >= rules.maxTabs) return;
       // While Cloudflare's check is up, a new tab would only meet it too: the next one opens once it has passed.
       if (fresh.cloudflareAt || Object.values(fresh.open).some((o) => o.cloudflareAt)) return;
@@ -481,10 +501,11 @@ async function pump(tabId) {
         const now2 = ws[tabId];
         if (!now2 || !now2.queue.length) return null;
         const job = now2.queue[0];
-        if (rules.openIn === 'preview' && !job.inTab) {
+        if (byApi(job) || (rules.openIn === 'preview' && !job.inTab)) {
           if (now2.previewing) return null;
           now2.queue = now2.queue.slice(1);
-          now2.previewing = { id: job.id, title: job.title || '', startedAt: Date.now() };
+          // waitCard: found by the API, its card may not be on the page yet (the page is being refreshed).
+          now2.previewing = { id: job.id, title: job.title || '', startedAt: Date.now(), ...(byApi(job) ? { api: true } : job.api ? { waitCard: true } : {}) };
           now2.lastOpenAt = Date.now();
           return { job, preview: now2.previewing };
         }
@@ -496,7 +517,7 @@ async function pump(tabId) {
       if (!next) return;
       if (next.preview) {
         runningPreview[tabId] = next.preview.startedAt;
-        void previewJob(tabId, next.preview);
+        void (next.preview.api ? apiJob(tabId, next.preview, next.job) : previewJob(tabId, next.preview));
         continue;
       }
       const job = next.job;
@@ -536,7 +557,13 @@ async function previewJob(tabId, info) {
   let inTab = false;
   let opened = null;
   try {
-    const clicked = await askTab(tabId, { type: 'betaU:preview-open', id: info.id });
+    let clicked = await askTab(tabId, { type: 'betaU:preview-open', id: info.id });
+    // Found by Upwork's API (1.9.0): its card comes with the page's refresh, a moment later.
+    for (const end = Date.now() + 25_000; info.waitCard && !clicked?.ok && Date.now() < end; ) {
+      if (!(await getWatch(tabId))) break;
+      await sleep(1500);
+      clicked = await askTab(tabId, { type: 'betaU:preview-open', id: info.id });
+    }
     if (!clicked?.ok) {
       inTab = true;
       throw new Error(clicked?.why || 'the watched page did not answer');
@@ -657,6 +684,46 @@ async function finishPreview(tabId, info, error, unmatched, inTab) {
 async function previewGaveUp(tabId, previewing) {
   delete runningPreview[tabId];
   await finishPreview(tabId, previewing, new Error('reading its preview did not finish'), false, true);
+}
+
+// ------------------------------------------------------------------ a job read by Upwork's API (1.9.0)
+
+/**
+ * One job Upwork's API found, read by its details request from the watched tab (gql.js), and saved
+ * as from its preview: filters, quick find, romva. No click, no preview, no tab. When the API way
+ * does not work for it, it goes back first in line to be read the page's way (the page is refreshed
+ * so its card is there).
+ */
+async function apiJob(tabId, info, entry) {
+  let error = null;
+  let unmatched = false;
+  try {
+    const job = await readJobFromApi(tabId, { ...entry, id: info.id });
+    const saved = await saveJob(job, 'watch');
+    if (saved.unmatched) {
+      unmatched = true;
+      await markSeen([saved.job.upworkId], 'unmatched');
+      // Stays in this Chrome: nothing about a skipped job goes to romva or an AI.
+      await log('info', `Skipped: ${saved.unmatched} · ${saved.job.title}`, { url: saved.job.url });
+    }
+  } catch (e) {
+    error = e;
+  }
+  if (runningPreview[tabId] !== info.startedAt) return;
+  delete runningPreview[tabId];
+  if (!error?.fallback) return finishPreview(tabId, info, error, unmatched, false);
+  const back = await mutate((ws) => {
+    const w = ws[tabId];
+    if (!w || w.previewing?.startedAt !== info.startedAt) return null;
+    w.previewing = null;
+    w.queue = [{ ...entry, apiFailed: true }, ...w.queue.filter((q) => q.id !== info.id)];
+    return w;
+  });
+  if (!back) return;
+  const rules = await rulesOf(back);
+  await log('info', `Upwork API could not read ${info.title || info.id} (${error.message}): ${rules.openIn === 'preview' ? 'read in its preview' : 'opened in a new tab'} instead.`, { url: P.jobUrl(info.id) });
+  if (rules.openIn === 'preview') await showCards(tabId);
+  void pump(tabId);
 }
 
 // ------------------------------------------------------------------ a job read in a new tab
@@ -813,6 +880,15 @@ async function refreshWatched(tabId) {
   // While jobs are still open, queued or in the preview, the page waits for them.
   if (w.queue.length || Object.keys(w.open).length || w.previewing) return;
   const { refreshMethod } = await rulesOf(w);
+  if (refreshMethod === 'api') return apiRefresh(tabId);
+  await refreshPage(tabId, refreshMethod);
+}
+
+/** The watched page loaded again by this method ('page' or 'soft'); the tab gone: the watch stops. */
+async function refreshPage(tabId, refreshMethod) {
+  await mutate((ws) => {
+    if (ws[tabId]) ws[tabId].shownAt = Date.now();
+  });
   try {
     if (refreshMethod === 'soft') {
       const [result] = await chrome.scripting.executeScript({ target: { tabId }, world: 'MAIN', func: softRefresh });
@@ -826,6 +902,51 @@ async function refreshWatched(tabId) {
   } catch {
     void stopOneWatch(tabId, 'the watched tab is gone');
   }
+}
+
+/**
+ * "Upwork API" (1.9.0): the page's own search sent again from its tab (gql.js), no reload. Its new
+ * jobs are queued with their whole card data, as from the page. Not seen yet, or not working
+ * (signed out, Cloudflare's check): the page searches by its search box this time, and the request
+ * it makes then is used next time.
+ */
+async function apiRefresh(tabId) {
+  const w = await getWatch(tabId);
+  if (!w) return;
+  const found = await apiSearch(tabId);
+  if (!found.ok) {
+    const quiet = found.missing && w.apiMissingSaid;
+    await mutate((ws) => {
+      if (ws[tabId] && found.missing) ws[tabId].apiMissingSaid = true;
+    });
+    if (!quiet) {
+      await log(
+        found.missing ? 'info' : 'error',
+        found.missing
+          ? `Upwork API: ${pageLabel(w.url)} has not made its own job search in this tab yet: it searches once by its search box, so betaU sees the request.`
+          : `Upwork API: the search did not work (${found.why}): the page is refreshed instead this time.`,
+        { url: w.url },
+      );
+    }
+    return refreshPage(tabId, 'soft');
+  }
+  await mutate((ws) => {
+    if (!ws[tabId]) return;
+    ws[tabId].apiCheckedAt = Date.now();
+    delete ws[tabId].apiMissingSaid;
+  });
+  await enqueue(tabId, found.jobs.map((j) => ({ ...j, id: j.upworkId, full: true, api: true })));
+  // New jobs and no job-details request to read them by: the page shows them, so their previews
+  // can be read (and the preview's own request is seen for the next ones).
+  const now = await getWatch(tabId);
+  if (now?.queue.some((q) => q.api) && !(await detailsRequest()) && (await rulesOf(now)).openIn === 'preview') await showCards(tabId);
+}
+
+/** The watched page refreshed so the cards of jobs the API found are on it (at most once in 90 s). */
+async function showCards(tabId) {
+  const w = await getWatch(tabId);
+  if (!w || Date.now() - (w.shownAt || 0) < 90_000) return;
+  await refreshPage(tabId, 'soft');
 }
 
 /**
