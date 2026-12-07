@@ -54,7 +54,7 @@ The dashboard's sidebar (1.6.0, like Vollna's filters), in collapsible sections 
 - **Freelancer qualifications** (job page only): talent type, English level, Job Success Score, languages.
 - **Advanced job preferences**: featured, experience level, project length, hours per week, screening questions,
   attachments.
-- **Categories**: Upwork categories to include / exclude.
+- **Categories**: Upwork categories to include / exclude. A category takes in all its subcategories (Upwork labels a job with its subcategory: *Web, Mobile & Software Dev* includes *Mobile Development*, *Scripts & Utilities*, *Ecommerce Development*…). Names with a comma of their own stay whole (2.0.1: they were saved cut in two before; such a saved list is joined again when read).
 - **Advanced filters**: description length, client registration date (more / less than N months, or dates).
 - **Competition and time**: proposals so far, posted in the last N hours.
 
