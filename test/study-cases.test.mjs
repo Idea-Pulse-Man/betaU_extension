@@ -35,6 +35,9 @@ test('study 12-07: the poster who signs or names themself', () => {
   assert.deepEqual(P.namesFromDescription('Hello, my name is Nick Bawadi owner of MVP Home Inspections LLC.'), ['Nick Bawadi']);
   assert.deepEqual(P.namesFromDescription('CMS: WordPress\n\nThanks!\n\nLee Cleveland'), ['Lee Cleveland']);
   assert.deepEqual(P.namesFromDescription('Ideally, a long-term collaboration.\n\nWarm regards,\nOleg'), ['Oleg']);
+  // 2026-12-07: "Thanks / Eyal S." — the last name's initial is left off.
+  assert.deepEqual(P.namesFromDescription("I'd like to build a woocommerce website.\nPlease message me\n\nThanks\nEyal S."), ['Eyal']);
+  assert.deepEqual(P.namesFromDescription('Thanks\nEyal S'), ['Eyal']);
   // Nobody signed.
   assert.deepEqual(P.namesFromDescription('Please send over your thoughts.\n\nLet me know, thanks.'), []);
   assert.deepEqual(P.namesFromDescription('Thanks!\n\nThe Acme Team'), []);
