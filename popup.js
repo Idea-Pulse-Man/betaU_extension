@@ -200,7 +200,7 @@ async function render() {
   drawWaiting(status.waiting || []);
   drawLast();
   drawDefaults(status.settings);
-  drawLog();
+  drawActivity();
 }
 
 function drawWatches(watches) {
@@ -376,16 +376,205 @@ function drawDefaults(s) {
   );
 }
 
-const LOG_KIND = { saved: 'saved', updated: 'saved', error: 'error', ai: 'ai', info: 'info' };
-function drawLog() {
-  const list = $('log');
+// ------------------------------------------------------------------ Activity: Jobs and Log (1.9.2)
+
+/** Which tab and which filter (kept in this Chrome), and which jobs' steps are open. */
+const view = {
+  tab: localStorage.getItem('betaU.tab') === 'log' ? 'log' : 'jobs',
+  jobs: localStorage.getItem('betaU.jobsShow') || 'all',
+  log: localStorage.getItem('betaU.logShow') || 'all',
+};
+const openJobs = new Set();
+let drawnKey = '';
+
+const STATE = {
+  found: ['Waiting', 'busy'],
+  reading: ['Reading', 'busy'],
+  retry: ['Retrying', 'warn'],
+  asking: ['Asking AI', 'ai'],
+  saved: ['Saved', 'ok'],
+  updated: ['Updated', 'ok'],
+  skipped: ['Skipped', 'quiet'],
+  failed: ['Failed', 'bad'],
+  removed: ['Removed', 'quiet'],
+};
+const READ = { api: 'Upwork API', preview: 'Preview', tab: 'New tab', hand: 'Saved by you' };
+const IN_PROGRESS = new Set(['found', 'reading', 'retry', 'asking']);
+const JOB_SHOWS = [
+  ['all', 'All', () => true],
+  ['progress', 'In progress', (j) => IN_PROGRESS.has(j.state)],
+  ['saved', 'Saved', (j) => j.state === 'saved' || j.state === 'updated'],
+  ['skipped', 'Skipped', (j) => j.state === 'skipped' || j.state === 'removed'],
+  ['failed', 'Failed', (j) => j.state === 'failed'],
+];
+
+/** A log line's kind, for its badge and the filters. */
+function logKind(entry) {
+  if (entry.kind === 'error') return 'problem';
+  if (entry.kind === 'saved' || entry.kind === 'updated') return 'saved';
+  if (/^Skipped/i.test(entry.text)) return 'skipped';
+  if (/^Upwork API/i.test(entry.text)) return 'api';
+  if (entry.kind === 'ai') return 'ai';
+  return 'info';
+}
+const LOG_BADGE = { problem: 'Problem', saved: 'Saved', skipped: 'Skipped', api: 'API', ai: 'AI', info: 'Info' };
+const LOG_SHOWS = [
+  ['all', 'All', () => true],
+  ['problem', 'Problems', (k) => k === 'problem'],
+  ['saved', 'Saved', (k) => k === 'saved'],
+  ['skipped', 'Skipped', (k) => k === 'skipped'],
+  ['ai', 'AI', (k) => k === 'ai'],
+  ['api', 'Upwork API', (k) => k === 'api'],
+];
+
+const dayName = (at) => {
+  const d = new Date(at);
+  const today = new Date();
+  const yesterday = new Date(Date.now() - 86_400_000);
+  if (d.toDateString() === today.toDateString()) return 'Today';
+  if (d.toDateString() === yesterday.toDateString()) return 'Yesterday';
+  return d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
+};
+
+/** The chips over the list: one per filter, with how many each shows. */
+function drawChips(shows, chosen, count, onPick) {
+  $('activity-chips').replaceChildren(
+    ...shows.map(([key, label]) =>
+      el('button', { type: 'button', class: `chip-btn${key === chosen ? ' on' : ''}`, 'aria-pressed': String(key === chosen), onclick: () => onPick(key) }, label, el('span', { class: 'chip-n' }, String(count(key)))),
+    ),
+  );
+}
+
+function drawActivity(force = false) {
+  const board = status.board || [];
+  const log = status.log || [];
+  // Redrawn only when something changed: an open job's steps and the scroll stay put.
+  const key = JSON.stringify([view, board.length && board[0].at, board.length, log.length && log[0].at, log.length, [...openJobs]]);
+  if (!force && key === drawnKey) return;
+  drawnKey = key;
+  for (const tab of ['jobs', 'log']) {
+    $(`tab-${tab}`).classList.toggle('on', view.tab === tab);
+    $(`tab-${tab}`).setAttribute('aria-selected', String(view.tab === tab));
+    $(tab).hidden = view.tab !== tab;
+  }
+  const busy = board.filter((j) => IN_PROGRESS.has(j.state)).length;
+  $('jobs-count').textContent = busy ? `${busy} in progress` : String(board.length);
+  const problems = log.filter((e) => logKind(e) === 'problem' && Date.now() - e.at < 3_600_000).length;
+  $('log-count').textContent = problems ? `${problems} problem${problems === 1 ? '' : 's'}` : '';
+  $('log-count').classList.toggle('bad', problems > 0);
+  $('clear-log').textContent = view.tab === 'jobs' ? 'Clear jobs' : 'Clear log';
+  if (view.tab === 'jobs') drawJobs(board);
+  else drawLog(log);
+}
+
+function pick(tabKey, value) {
+  view[tabKey] = value;
+  localStorage.setItem(tabKey === 'jobs' ? 'betaU.jobsShow' : 'betaU.logShow', value);
+  drawActivity(true);
+}
+
+/** One row per job: its status, how it was read and asked about, why; its steps when opened. */
+function drawJobs(board) {
+  const shows = Object.fromEntries(JOB_SHOWS.map(([k, , f]) => [k, f]));
+  drawChips(JOB_SHOWS, view.jobs, (k) => board.filter(shows[k]).length, (k) => pick('jobs', k));
+  const rows = board.filter(shows[view.jobs] || shows.all).slice(0, 150);
+  const list = $('jobs');
+  if (!rows.length) {
+    list.replaceChildren(el('li', { class: 'empty-row muted' }, board.length ? 'No job here.' : 'No job yet. A watched page’s jobs show here, each with its status.'));
+    return;
+  }
   list.replaceChildren(
-    ...status.log.map((entry) => {
-      const body = entry.url ? el('a', { href: entry.url, target: '_blank', rel: 'noreferrer' }, entry.text) : el('span', {}, entry.text);
-      return el('li', { class: `log-${LOG_KIND[entry.kind] || 'info'}` }, el('span', { class: 'time' }, time(entry.at)), body);
+    ...rows.map((j) => {
+      const [label, tone] = STATE[j.state] || [j.state || '…', 'quiet'];
+      const how = [READ[j.read], j.ai, j.where].filter(Boolean);
+      const row = el(
+        'details',
+        { class: `job job-${tone}` },
+        el(
+          'summary',
+          {},
+          el('span', { class: `pill pill-${tone}` }, label),
+          el(
+            'div',
+            { class: 'job-main' },
+            el('div', { class: 'job-top' }, el('a', { href: j.url || '#', target: '_blank', rel: 'noreferrer', class: 'job-title', title: j.title || j.id, onclick: (e) => e.stopPropagation() }, j.title || j.id), el('span', { class: 'time' }, time(j.at))),
+            how.length ? el('div', { class: 'job-how' }, how.flatMap((h, i) => [i ? el('span', { class: 'sep' }, '·') : null, el('span', {}, h)])) : null,
+            j.note ? el('div', { class: 'job-note' }, j.note) : null,
+          ),
+        ),
+        el(
+          'ol',
+          { class: 'steps' },
+          (j.steps || []).map((s) => el('li', {}, el('span', { class: 'time' }, time(s.at)), el('span', { class: `step-state pill-${(STATE[s.state] || [])[1] || 'quiet'}` }, (STATE[s.state] || [s.state])[0]), el('span', {}, s.note || ''))),
+        ),
+      );
+      row.open = openJobs.has(j.id);
+      row.addEventListener('toggle', () => {
+        if (row.open) openJobs.add(j.id);
+        else openJobs.delete(j.id);
+      });
+      return row;
     }),
   );
-  if (!status.log.length) list.append(el('li', { class: 'muted' }, 'Nothing yet.'));
+}
+
+/** The log: by day, newest first; a badge for what each line is; the same line in a row shown once with ×N. */
+function drawLog(log) {
+  const kinds = log.map(logKind);
+  const shows = Object.fromEntries(LOG_SHOWS.map(([k, , f]) => [k, f]));
+  drawChips(LOG_SHOWS, view.log, (k) => kinds.filter(shows[k]).length, (k) => pick('log', k));
+  const want = shows[view.log] || shows.all;
+  const items = [];
+  let lastDay = '';
+  let last = null;
+  log.forEach((entry, i) => {
+    const kind = kinds[i];
+    if (!want(kind)) return;
+    if (last && last.entry.text === entry.text) {
+      last.times += 1;
+      return;
+    }
+    const day = dayName(entry.at);
+    if (day !== lastDay) {
+      items.push({ day });
+      lastDay = day;
+    }
+    last = { entry, kind, times: 1 };
+    items.push(last);
+  });
+  const list = $('log');
+  if (!items.length) {
+    list.replaceChildren(el('li', { class: 'empty-row muted' }, log.length ? 'Nothing of this kind.' : 'Nothing yet.'));
+    return;
+  }
+  list.replaceChildren(
+    ...items.map((item) => {
+      if (item.day) return el('li', { class: 'log-day' }, item.day);
+      const { entry, kind, times } = item;
+      // "Search (all jobs) · 5 Upwork filters: 1 new job." → the part before the colon stands out.
+      const at = entry.text.indexOf(': ');
+      const head = at > 0 && at < 80 ? entry.text.slice(0, at) : '';
+      const rest = head ? entry.text.slice(at + 2) : entry.text;
+      const text = el('span', { class: 'log-text' }, head ? el('b', {}, `${head}: `) : null, rest);
+      const body = entry.url ? el('a', { href: entry.url, target: '_blank', rel: 'noreferrer', class: 'log-body', title: entry.text }, text) : el('span', { class: 'log-body', title: entry.text }, text);
+      return el(
+        'li',
+        { class: `log-row log-${kind}` },
+        el('span', { class: 'time' }, time(entry.at)),
+        el('span', { class: `badge badge-${kind}` }, LOG_BADGE[kind]),
+        body,
+        times > 1 ? el('span', { class: 'times', title: `${times} times in a row` }, `×${times}`) : null,
+      );
+    }),
+  );
+}
+
+for (const tab of ['jobs', 'log']) {
+  $(`tab-${tab}`).addEventListener('click', () => {
+    view.tab = tab;
+    localStorage.setItem('betaU.tab', tab);
+    drawActivity(true);
+  });
 }
 
 let panelMounted = false;
@@ -409,8 +598,14 @@ $('signout').addEventListener('click', async () => {
   await render();
 });
 $('clear-log').addEventListener('click', async () => {
-  await send({ type: 'betaU:clear-log' });
+  if (view.tab === 'jobs') {
+    if (!confirm('Clear the Jobs list? The jobs stay seen and saved; only this list is emptied.')) return;
+    await send({ type: 'betaU:clear-board' });
+  } else {
+    await send({ type: 'betaU:clear-log' });
+  }
   await render();
+  drawActivity(true);
 });
 $('forget-seen').addEventListener('click', async () => {
   if (!confirm('Forget the jobs this Chrome has seen? Jobs you deleted on romva may be saved again.')) return;

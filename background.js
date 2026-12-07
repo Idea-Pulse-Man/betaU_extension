@@ -50,7 +50,7 @@ const CLOUDFLARE_WAIT_MS = 3 * 60_000;
 /** The shortest gap between two job tabs (Watch rules can make it longer). */
 const OPEN_GAP_MS = 4_000;
 const SEEN_MAX = 20_000;
-const LOG_MAX = 200;
+const LOG_MAX = 400;
 
 // ------------------------------------------------------------------ storage
 
@@ -82,6 +82,48 @@ async function log(kind, text, extra = {}) {
   const { log: entries = [] } = await local.get({ log: [] });
   entries.unshift({ at: Date.now(), kind, text, ...extra });
   await local.set({ log: entries.slice(0, LOG_MAX) });
+}
+
+// ------------------------------------------------------------------ each job's status (1.9.2, the dashboard's Jobs tab)
+
+/** The jobs, newest first, for the dashboard. */
+async function boardList() {
+  const { board = {} } = await local.get({ board: {} });
+  return Object.values(board).sort((a, b) => b.at - a.at);
+}
+
+/**
+ * local `board`: { [upworkId]: { id, title, url, where, read, ai, state, note, at, steps: [{ at, state, note }] } }.
+ *   state  found | skipped | reading | retry | asking | saved | updated | failed | removed
+ *   read   how the job was read: api (Upwork API) | preview | tab | hand (saved from its tab)
+ *   ai     how its quick find ran: "Gemini (window)", "Gemini (your API key)"
+ * The newest BOARD_MAX jobs are kept.
+ */
+const BOARD_MAX = 300;
+let boardLock = Promise.resolve();
+
+/** One step of one or more jobs: track([{ id, title?, url?, where?, read?, ai?, state, note? }]). */
+function track(items) {
+  const list = (Array.isArray(items) ? items : [items]).filter((i) => i && i.id);
+  if (!list.length) return Promise.resolve();
+  const run = boardLock.then(async () => {
+    const { board = {} } = await local.get({ board: {} });
+    const now = Date.now();
+    for (const { id, state, note = '', ...rest } of list) {
+      const was = board[id] || { id, steps: [] };
+      const known = Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== undefined && v !== null && v !== ''));
+      const steps = state ? [...(was.steps || []), { at: now, state, note }].slice(-15) : was.steps || [];
+      board[id] = { ...was, ...known, ...(state ? { state, note } : {}), at: now, steps };
+    }
+    const ids = Object.keys(board);
+    if (ids.length > BOARD_MAX) {
+      ids.sort((a, b) => board[b].at - board[a].at);
+      for (const id of ids.slice(BOARD_MAX)) delete board[id];
+    }
+    await local.set({ board });
+  });
+  boardLock = run.catch(() => undefined);
+  return run;
 }
 
 const todayKey = () => new Date().toLocaleDateString('en-CA');
@@ -379,7 +421,11 @@ async function saveJob(job, source, { tabId = null, hint = null } = {}) {
   // A watch skips a job that does not match before anything costly: no AI, nothing to romva.
   // Saved by hand, it is saved all the same (the user's choice, 1.6.0); the toast says why it does not match.
   const unmatched = F.check(job, await currentFilter());
-  if (unmatched && source === 'watch') return { job, unmatched };
+  const who = { id: job.upworkId, title: job.title, url: job.url, ...(source === 'page' ? { read: 'hand' } : {}) };
+  if (unmatched && source === 'watch') {
+    await track({ ...who, state: 'skipped', note: `read in full: ${unmatched}` });
+    return { job, unmatched };
+  }
   const mismatch = unmatched || null;
   if (tabId) job = await withAllReviews(tabId, job, hint);
   const { ask, why } = await quickFindAsk(job);
@@ -389,6 +435,7 @@ async function saveJob(job, source, { tabId = null, hint = null } = {}) {
     const started = await startApiRun(job, source, tabId);
     if (started) {
       await markSeen([job.upworkId]);
+      await track({ ...who, ai: `${aiName(started.site)} (your API key)`, state: 'asking', note: `romva asks ${aiName(started.site)} with your API key, then saves` });
       return { job, waiting: true, site: started.site, mismatch };
     }
   }
@@ -398,6 +445,7 @@ async function saveJob(job, source, { tabId = null, hint = null } = {}) {
       // Seen now: the watch does not open it again while it waits.
       await markSeen([job.upworkId]);
       await log('ai', `Read: ${job.title}. Asking ${aiName(ask.site)} about the client, then saving.`, { url: job.url });
+      await track({ ...who, ai: `${aiName(ask.site)} (window)`, state: 'asking', note: `asking ${aiName(ask.site)} in its window, then saves` });
       return { job, waiting: true, site: ask.site, mismatch };
     }
     return { ...(await sendJob(job, source, { site: ask.site, failed: waiting.why })), mismatch };
@@ -431,6 +479,8 @@ async function sendJob(job, source, quickFind = null) {
   await local.set({ lastJob: { at: Date.now(), title: job.title, upworkId: job.upworkId, found, total, missing } });
   const how = quickFind ? (quickFind.answer ? ` (with ${aiName(quickFind.site)}'s find)` : ` (${aiName(quickFind.site)}: ${quickFind.failed})`) : '';
   await log(created ? 'saved' : 'updated', `${created ? 'Saved' : 'Updated'}: ${job.title}${how}`, { url: job.url, found, total });
+  const aiSaid = quickFind ? (quickFind.answer ? `with ${aiName(quickFind.site)}’s find` : `${aiName(quickFind.site)}: ${quickFind.failed}`) : 'no quick find';
+  await track({ id: job.upworkId, title: job.title, url: job.url, ...(source === 'page' ? { read: 'hand' } : {}), state: created ? 'saved' : 'updated', note: `${found} of ${total} details · ${aiSaid}` });
   // A search romva still queues for betaU (an older flow, a click on romva): taken a moment later.
   setTimeout(() => void takeNextTask(), 4000);
   return { job, created, found, total, missing };
@@ -446,6 +496,7 @@ async function toast(tabId, text, error = false) {
 
 async function saveFromUser(tabId) {
   try {
+    await track({ id: P.jobIdFrom((await chrome.tabs.get(tabId).catch(() => null))?.url || ''), read: 'hand', state: 'reading', note: 'saved by you from its tab' });
     const saved = await saveTab(tabId, 'page');
     const note = saved.mismatch ? ` · Doesn't match your filters: ${saved.mismatch}` : '';
     if (saved.waiting) {

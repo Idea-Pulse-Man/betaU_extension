@@ -85,10 +85,15 @@
 
         <section class="column panel activity">
           <div class="panel-head">
-            <h2>Activity</h2>
+            <div class="tabs" role="tablist" aria-label="Activity">
+              <button type="button" role="tab" id="tab-jobs" data-tab="jobs">Jobs <span class="tab-count" id="jobs-count"></span></button>
+              <button type="button" role="tab" id="tab-log" data-tab="log">Log <span class="tab-count" id="log-count"></span></button>
+            </div>
             <button class="link" id="clear-log">Clear</button>
           </div>
-          <ol id="log"></ol>
+          <div class="chips" id="activity-chips" role="group" aria-label="Show"></div>
+          <ol id="jobs" class="activity-list" hidden></ol>
+          <ol id="log" class="activity-list"></ol>
         </section>
       </div>
     </section>

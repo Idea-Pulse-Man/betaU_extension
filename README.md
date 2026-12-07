@@ -259,6 +259,24 @@ your messages or profile), to
 check betaU's reading of Upwork's fields against the live shapes. `lib/upwork-api.js` reads the answers;
 `test/api.test.mjs` tests it on the shapes known so far.
 
+## Activity: Jobs and Log (1.9.2)
+
+The dashboard's right column has two tabs:
+
+- **Jobs**: one row per job, newest first. Each row has its status (*Waiting*, *Reading*, *Retrying*, *Asking AI*,
+  *Saved*, *Updated*, *Skipped*, *Failed*, *Removed*), its title (a link to it on Upwork) and how it went: read by
+  **Upwork API**, in its **Preview**, in a **New tab**, or **Saved by you**. It also shows how its quick find ran (for
+  example *Gemini (your API key)* or *Gemini (window)*), the watched page, and the last word (why it was skipped, what
+  failed, what comes next). Click a row for its steps, each with its time. Filters: All, In progress, Saved, Skipped,
+  Failed. The newest 300 jobs are kept (`chrome.storage.local` `board`). *Clear jobs* empties only this list.
+- **Log**: every event, grouped by day, each with a badge (*Problem*, *Saved*, *Skipped*, *AI*, *API*, *Info*); the
+  part before the first colon is in bold. The same line several times in a row is shown once with ×N. Filters: All,
+  Problems, Saved, Skipped, AI, Upwork API. The tab shows how many problems the last hour had. The newest 400 lines
+  are kept.
+
+The tab and filters you pick are remembered. The lists are redrawn only when something changes, so an open row and
+the scroll stay where they are.
+
 ## The watch and Telegram
 
 While a page is watched, betaU tells romva every minute (`POST /api/upwork/watch`), and once when it stops. A stop you

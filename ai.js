@@ -461,12 +461,14 @@ async function saveWaiting(item, quickFind) {
   // not answer (signed out, a check, no window) is no finding: the job is saved, as before.
   if (item.source === 'watch' && quickFind?.answer !== undefined && foundNothing(quickFind.answer, item.job)) {
     await log('info', `Skipped: ${aiName(quickFind.site)} found nothing about the client (only city/country at most) · ${item.job.title}`, { url: item.job.url });
+    await track({ id: item.job.upworkId, state: 'skipped', note: `${aiName(quickFind.site)} found nothing about the client` });
     return;
   }
   // 1.8.7 (user, 2026-12-07): the AI did not answer (a timeout, no window, signed out) and the page
   // names nobody — "Individual" and a country, say — so there is nothing to go on: skipped too.
   if (item.source === 'watch' && quickFind?.failed && pageKnowsNobody(item.job)) {
     await log('info', `Skipped: ${aiName(quickFind.site)} did not answer, and the job names nobody (only city/country at most) · ${item.job.title}`, { url: item.job.url });
+    await track({ id: item.job.upworkId, state: 'skipped', note: `${aiName(quickFind.site)} did not answer and the job names nobody` });
     return;
   }
   try {
@@ -477,6 +479,7 @@ async function saveWaiting(item, quickFind) {
     }
   } catch (error) {
     await log('error', `Could not save ${item.job.title}: ${error.message}`, { url: item.job.url });
+    await track({ id: item.job.upworkId, state: 'failed', note: `romva: ${error.message}` });
     if (item.tabId) await toast(item.tabId, `Could not save: ${error.message}`, true);
   }
 }

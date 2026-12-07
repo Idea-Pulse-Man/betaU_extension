@@ -278,7 +278,10 @@ async function removeWaiting(kind, id) {
   } else {
     removed = await removeAiWaiting(kind, id);
   }
-  if (removed) await markSeen([id]);
+  if (removed) {
+    await markSeen([id]);
+    await track({ id, state: 'removed', note: 'removed by you from the waiting list' });
+  }
   return removed;
 }
 
@@ -339,6 +342,11 @@ async function addToQueue(tabId, cards) {
   if (!kept) return;
   if (out.length) await markSeen(out.map((c) => c.id), 'unmatched');
   const label = pageLabel(watch.url);
+  const source = (c) => (c.api ? 'Upwork API search' : 'the page');
+  await track([
+    ...matching.map((c) => ({ id: c.id, title: c.title, url: P.jobUrl(c.id), where: label, state: 'found', note: `found by ${source(c)}: matches the card filters, waiting to be read` })),
+    ...out.map((c) => ({ id: c.id, title: c.title, url: P.jobUrl(c.id), where: label, state: 'skipped', note: `from the card: ${why.get(c.id)}` })),
+  ]);
   const withData = fresh.filter((c) => c.full).length;
   await log('info', `${label}: ${fresh.length} new job${fresh.length === 1 ? '' : 's'}${out.length ? `, ${out.length} skipped by your filters from the card (not opened)` : ''}${withData < fresh.length ? ` (${fresh.length - withData} with the card's text only)` : ''}.`, { url: watch.url });
   if (out.length) {
@@ -516,11 +524,13 @@ async function pump(tabId) {
       });
       if (!next) return;
       if (next.preview) {
+        void track({ id: next.job.id, title: next.job.title, read: next.preview.api ? 'api' : 'preview', state: 'reading', note: next.preview.api ? 'reading by Upwork’s job-details request' : 'reading in its preview on the watched page' });
         runningPreview[tabId] = next.preview.startedAt;
         void (next.preview.api ? apiJob(tabId, next.preview, next.job) : previewJob(tabId, next.preview));
         continue;
       }
       const job = next.job;
+      void track({ id: job.id, title: job.title, read: 'tab', state: 'reading', note: 'reading in a new tab' });
       const tab = await chrome.tabs.create({ url: job.url, active: false, windowId: w.windowId }).catch(() => chrome.tabs.create({ url: job.url, active: false }));
       const info = { id: job.id, title: job.title || '', openedAt: Date.now(), ...(job.cloudflareRetry ? { cloudflareRetry: true } : {}) };
       const placed = await mutate((ws) => {
@@ -670,6 +680,7 @@ async function finishPreview(tabId, info, error, unmatched, inTab) {
     return true;
   });
   if (!done) return;
+  if (error) await track({ id: info.id, state: inTab ? 'retry' : 'failed', note: inTab ? `not read in its preview (${error.message}): a new tab next` : error.message });
   if (error && inTab) {
     await log('info', `Not read in its preview (${error.message}): opening it in a new tab instead. ${info.title || info.id}`, { url: P.jobUrl(info.id) });
   } else if (error) {
@@ -723,6 +734,7 @@ async function apiJob(tabId, info, entry) {
       w.lastOpenAt = Date.now() + 60_000;
     });
     await log('error', `Upwork API: ${error.message}. ${info.title || info.id} is read again in a minute.`, { url: P.jobUrl(info.id) });
+    await track({ id: info.id, state: 'retry', note: `${error.message}: again in a minute` });
     await chrome.alarms.create(`${WATCH_PUMP_ONCE}${tabId}`, { when: Date.now() + 65_000 });
     return;
   }
@@ -736,6 +748,7 @@ async function apiJob(tabId, info, entry) {
   });
   if (!back) return;
   const rules = await rulesOf(back);
+  await track({ id: info.id, state: 'retry', note: `Upwork API could not read it (${error.message}): ${rules.openIn === 'preview' ? 'its preview' : 'a new tab'} next` });
   await log('info', `Upwork API could not read ${info.title || info.id} (${error.message}): ${rules.openIn === 'preview' ? 'read in its preview' : 'opened in a new tab'} instead.`, { url: P.jobUrl(info.id) });
   if (rules.openIn === 'preview') await showCards(tabId);
   void pump(tabId);
@@ -788,6 +801,7 @@ async function finishJobTab(jobTabId, error, unmatched = false) {
     // Seen anyway: a job that cannot be read is not opened again and again.
     await markSeen([owner.info.id]);
     await log('error', `Skipped ${owner.info.title || owner.info.id}: ${error.message}`, { url: P.jobUrl(owner.info.id) });
+    await track({ id: owner.info.id, state: 'failed', note: `its tab: ${error.message}` });
   }
   chrome.tabs.remove(jobTabId).catch(() => undefined);
   void pump(owner.tabId);
@@ -1130,7 +1144,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             waiting: await waitingJobs(),
             today: stored.today.date === todayKey() ? stored.today.count || 0 : 0,
             lastJob: stored.lastJob,
-            log: stored.log.slice(0, 80),
+            log: stored.log.slice(0, LOG_MAX),
+            // 1.9.2: each job's status (the Jobs tab).
+            board: await boardList(),
           };
         })(),
       );
@@ -1141,6 +1157,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return reply(removeWaiting(String(message.kind || ''), String(message.id || '')).then((removed) => ({ ok: removed })));
     case 'betaU:clear-log':
       return reply(local.set({ log: [] }).then(() => ({ ok: true })));
+    case 'betaU:clear-board':
+      return reply(boardLock.then(() => local.set({ board: {} })).then(() => ({ ok: true })));
     case 'betaU:forget-seen':
       return reply(local.set({ seen: {} }).then(() => syncSeenFromServer()).then((n) => ({ ok: true, known: n })));
     default:
