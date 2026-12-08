@@ -278,7 +278,10 @@ refuses every sign-in, or Cloudflare's check: that check goes the page's way, th
 2.0.7: the page's sign-in expired (Upwork answers 401; an API watch never reloads the page, so the page does not renew it
 by itself): the page searches once by its search box, which renews it, and the job is read by the API again before any
 preview.
-Interviewing and invites are not asked (no filter uses them; one request less per job).
+Interviewing and invites come in the job in full (`clientActivity`; empty until Upwork counts any).
+2.0.9: each job's Connects price is read by the page's own connects query (`gql-query-get-connects-data`,
+`jobConnectsPriceFreelancer` with the job's number), and where the freelancer must be (Worldwide / U.S. only / Only
+freelancers located in …) from the job's `qualifications` and `workLocation`.
 
 ## Test Upwork API (2.0.2)
 
@@ -287,10 +290,13 @@ Upwork's search page sends its search (`userJobSearch`) and a preview sends the 
 Upwork's own queries (`lib/upwork-queries.js`, copied from a signed-in page) and sends them itself. **Test Upwork API**
 on the dashboard's *Watch by Upwork API* panel, from your last-used Upwork search tab: the search with that page's
 settings (`searchVariablesFromUrl`: `amount`, `category2_uid`, `subcategory2_uid`, `t`, `q`, `sort`; other filters sent by
-Upwork's facet names and listed as "to check"), then the newest job in full and its activity (interviewing, invites;
-Upwork refuses that one for some jobs). Each is tried with every sign-in the tab has (the page's recorded requests, then
+Upwork's facet names and listed as "to check"), then the newest job in full and its Connects price. Each is tried with every sign-in the tab has (the page's recorded requests, then
 its token cookies) until Upwork answers; the result shows which one worked (never the token), how many jobs, and which
-of the 33 details came. Nothing is saved to romva and no job is marked seen; the result is kept in `apiTest` and logged. 2.0.3: the search asks no `facets` (Upwork refuses them to the page's tokens). 2.0.4: the tokens a page shows its scripts (`oauth2_global_js_token` …) are refused the job search and the client's details ("not enough oauth2 permissions/scopes"); the page itself uses another sign-in, which betaU now notes from Chrome's own record of the page's requests (`webRequest`, `extraHeaders`; session memory only, `gqlAuth`) and tries first. betaU's own requests carry `x-betau` and are not noted.
+of the 33 details came. 2.0.9: the details that did not come are split in two: *Not read* (betaU's fault) and *Upwork
+has none for this job* (empty in Upwork's own answer: the other pay type's budget, no rate range set, a client with no
+city, company name, average rate, rating or reviews yet, no activity counted yet). The activity query
+(`gql-query-get-visitor-job-details`, `jobPubDetails`) is gone: it is the signed-out visitor's query and Upwork refuses
+it to signed-in pages, the page's own request included; the test reads the Connects price instead. Nothing is saved to romva and no job is marked seen; the result is kept in `apiTest` and logged. 2.0.3: the search asks no `facets` (Upwork refuses them to the page's tokens). 2.0.4: the tokens a page shows its scripts (`oauth2_global_js_token` …) are refused the job search and the client's details ("not enough oauth2 permissions/scopes"); the page itself uses another sign-in, which betaU now notes from Chrome's own record of the page's requests (`webRequest`, `extraHeaders`; session memory only, `gqlAuth`) and tries first. betaU's own requests carry `x-betau` and are not noted.
 
 ## Activity: Jobs and Log (1.9.2)
 

@@ -197,6 +197,9 @@ async function readJobFromApi(tabId, entry) {
   const d = U.detailsFrom(r.json);
   if (!d || !d.job.title) throw fallback('Upwork’s answer had no job');
   if ((d.job.upworkId && d.job.upworkId !== entry.id) || (!d.job.upworkId && !sameTitle(d.job.title, entry.title))) throw fallback(`Upwork answered another job (${d.job.title})`);
+  // 2.0.9: the Connects it costs, by the page's own connects query (not known: left out).
+  const connects = await readConnects(tabId, entry.id, r.used);
+  if (connects.price !== null) d.job.connects = connects.price;
   const card = entry.data || {};
   const job = P.merge(d.job, card);
   job.upworkId = entry.id;
@@ -205,6 +208,21 @@ async function readJobFromApi(tabId, entry) {
   job.extras = { ...(card.extras || {}), ...d.extras };
   const hadReviews = Number(d.job.clientReviews ?? card.clientReviews) > 0;
   return { job, reviewsMissing: hadReviews && !d.reviews };
+}
+
+/**
+ * 2.0.9: the Connects a proposal for this job costs (gql-query-get-connects-data, as the job's
+ * preview asks it), with the page's own sign-in: { price (null: not read), used?, tries }.
+ * Never throws: a job is read without it.
+ */
+async function readConnects(tabId, id, prefer) {
+  try {
+    const own = await pageSignIns([Q.CONNECTS.alias, Q.DETAILS.alias, Q.SEARCH.alias]);
+    const r = await upworkCall(tabId, { alias: Q.CONNECTS.alias, body: { query: Q.CONNECTS.query, variables: { jobId: U.jobNumber(id) } }, want: 'pricingJobPost', prefer, own });
+    return { price: r.json ? U.connectsFrom(r.json) : null, used: r.used || null, tries: r.tries || [], error: r.error || null };
+  } catch (error) {
+    return { price: null, tries: [], error: String(error?.message || error) };
+  }
 }
 
 // ------------------------------------------------------------------ the page's own sign-in (2.0.4)
@@ -335,7 +353,7 @@ const filled = (v) => v !== null && v !== undefined && v !== '' && !(Array.isArr
 
 /**
  * The live test: from an Upwork search tab, betaU's own search (settings from the tab's address),
- * then the full details and the activity of the newest job, each with the sign-in that works.
+ * then the full details and the Connects price of the newest job (2.0.9), each with the sign-in that works.
  * Nothing is saved to romva and no job is marked seen. The result (no tokens) is kept in
  * storage.local `apiTest` and logged.
  */
@@ -360,15 +378,14 @@ async function apiTest(tabId) {
   }
   if (first) {
     const d = await upworkCall(tabId, { alias: Q.DETAILS.alias, body: { query: Q.DETAILS.query, variables: { id: first.upworkId, isFreelancerOrAgency: true, isLoggedIn: true } }, want: 'jobAuthDetails.opening', prefer: s.used, own: await pageSignIns([Q.DETAILS.alias, Q.SEARCH.alias]) });
-    const a = await upworkCall(tabId, { alias: Q.ACTIVITY.alias, body: { query: Q.ACTIVITY.query, variables: { id: first.upworkId } }, want: 'jobPubDetails', prefer: s.used, own: await pageSignIns([Q.ACTIVITY.alias, Q.DETAILS.alias, Q.SEARCH.alias]) });
+    const c = await readConnects(tabId, first.upworkId, d.used || s.used);
     const details = d.json ? U.detailsFrom(d.json) : null;
-    const activity = a.json?.data?.jobPubDetails?.opening?.clientActivity || null;
     const job = P.merge(details?.job || {}, first);
-    if (activity) {
-      if (job.interviewing == null && activity.totalInvitedToInterview != null) job.interviewing = activity.totalInvitedToInterview;
-      if (job.invitesSent == null && activity.invitationsSent != null) job.invitesSent = activity.invitationsSent;
-    }
+    if (c.price !== null) job.connects = c.price;
     const have = DETAIL_FIELDS.filter((f) => filled(job[f]));
+    const missing = DETAIL_FIELDS.filter((f) => !filled(job[f]));
+    // 2.0.9: the ones Upwork's own answer has empty for this job, apart from the ones betaU did not read.
+    const empty = new Set(d.json ? U.emptyAtUpwork(d.json) : []);
     result.details = {
       ok: Boolean(details && details.job.title),
       used: d.used || null,
@@ -379,13 +396,16 @@ async function apiTest(tabId) {
       sameJob: !details?.job.upworkId || details.job.upworkId === first.upworkId,
       found: have.length,
       total: DETAIL_FIELDS.length,
-      missing: DETAIL_FIELDS.filter((f) => !filled(job[f])),
+      missing: missing.filter((f) => !empty.has(f)),
+      noneAtUpwork: missing.filter((f) => empty.has(f)),
+      interviewing: job.interviewing ?? null,
+      invitesSent: job.invitesSent ?? null,
       reviews: Boolean(details?.reviews),
       clientName: job.clientName || null,
       category: job.category || null,
       filter: F.check(job, await currentFilter()) || 'matches your filters',
     };
-    result.activity = { ok: Boolean(a.json), used: a.used || null, tries: a.tries };
+    result.connects = { ok: c.price !== null, price: c.price, used: c.used || null, tries: c.tries, error: c.error };
   }
   await local.set({ apiTest: result });
   const said = (part, ok, extra) => `${part} ${ok ? '✓' : '✗'}${extra ? ` ${extra}` : ''}`;
@@ -395,7 +415,7 @@ async function apiTest(tabId) {
   if (result.details) {
     const r = result.details;
     lines.push(said('details', r.ok, r.ok ? `${r.found} of ${r.total} details for “${r.title}”${r.clientName ? `, client ${r.clientName}` : ''} (sign-in: ${r.used})` : `(${(r.tries || []).map((t) => `${t.label}: ${t.status}${t.errors ? ` ${t.errors}` : ''}`).join(', ')})`));
-    lines.push(said('activity', result.activity.ok, ''));
+    lines.push(said('connects', result.connects.ok, result.connects.ok ? String(result.connects.price) : ''));
   }
   await log(result.search.ok && result.details?.ok ? 'info' : 'error', `Upwork API test: ${lines.join(' · ')}.`, { url: tab.url });
   return result;

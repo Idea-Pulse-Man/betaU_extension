@@ -661,10 +661,20 @@ function drawApiTest(r) {
         d.ok && d.sameJob,
         'Job in full:',
         d.ok ? `“${d.title}”: ${d.found} of ${d.total} details${d.clientName ? `, client ${d.clientName}` : ''}${d.category ? `, ${d.category}` : ''}; signed in by ${d.used}.` : 'not read.',
-        d.ok ? `Missing: ${d.missing.map((m) => DETAIL_NAMES[m] || m).join(', ') || 'nothing'}. Your filters: ${d.filter}.` : d.error || tries(d.tries),
+        d.ok
+          ? [
+              `Not read: ${d.missing.map((m) => DETAIL_NAMES[m] || m).join(', ') || 'nothing'}.`,
+              // 2.0.9: empty in Upwork's own answer for this job (no rate set, no reviews yet, the other pay type…).
+              d.noneAtUpwork?.length ? ` Upwork has none for this job: ${d.noneAtUpwork.map((m) => DETAIL_NAMES[m] || m).join(', ')}.` : '',
+              ` Your filters: ${d.filter}.`,
+            ].join('')
+          : d.error || tries(d.tries),
       ),
-      line(r.activity?.ok, 'Activity (interviewing, invites):', r.activity?.ok ? 'read.' : 'not read.', r.activity?.ok ? null : tries(r.activity?.tries)),
     );
+    // 2.0.9: interviewing and invites come in the job in full; the Connects price by its own query.
+    if (d.ok) rows.push(el('div', { class: 'muted small' }, `Activity (in the job in full): interviewing ${d.interviewing ?? 'none counted'}, invites ${d.invitesSent ?? 'none counted'}.`));
+    const c = r.connects;
+    if (c) rows.push(line(c.ok, 'Connects:', c.ok ? `${c.price} to send a proposal; signed in by ${c.used}.` : 'not read.', c.ok ? null : c.error || tries(c.tries)));
   } else if (s.ok) rows.push(el('div', { class: 'muted small' }, 'No job in the search answer to read in full.'));
   box.replaceChildren(...rows);
   box.hidden = false;
