@@ -33,7 +33,7 @@
     const answer = (result) => window.postMessage({ source: 'betaU', type: `${type}-result`, requestId, ...result }, window.location.origin);
     if (type === 'betaU-who') send({ type: 'betaU:who' }, answer);
     else if (type === 'betaU-ai-task' && TASK_ID.test(String(event.data.taskId || ''))) {
-      send({ type: 'betaU:ai-task', taskId: event.data.taskId }, answer);
+      send({ type: 'betaU:ai-task', taskId: event.data.taskId, auto: event.data.auto === true }, answer);
     } else if (type === 'betaU-open-tab' && UPWORK_URL.test(String(event.data.url || ''))) {
       send({ type: 'betaU:open-tab', url: String(event.data.url) }, answer);
     }

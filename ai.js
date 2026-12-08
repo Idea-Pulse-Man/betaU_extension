@@ -38,13 +38,16 @@ const limitOf = (state) => (state.local ? PRESAVE_LIMIT_MS : AI_LIMIT_MS);
 const AI_NAMES = { chatgpt: 'ChatGPT', gemini: 'Gemini', claude: 'Claude', deepseek: 'DeepSeek', grok: 'Grok' };
 const aiName = (site) => AI_NAMES[site] || site;
 
-/** A new chat, with web search on where the address can say so (ChatGPT's search hint). */
-function aiChatUrl(site) {
+/**
+ * A new chat, with web search on where the address can say so (ChatGPT's search
+ * hint). `search` false (1.8.3: a proposal step that only writes): no hint.
+ */
+function aiChatUrl(site, search = true) {
   switch (site) {
     case 'chatgpt': {
       const url = new URL('https://chatgpt.com/');
       url.searchParams.set('temporary-chat', 'true');
-      url.searchParams.set('hints', 'search');
+      if (search) url.searchParams.set('hints', 'search');
       return url.toString();
     }
     case 'claude':
@@ -159,8 +162,8 @@ const askTask = (state, question) => ({
   id: state.taskId,
   site: state.site,
   message: question,
-  // Web search: ChatGPT's search hint (in the address), DeepSeek's Search switch.
-  options: { webSearch: true, temporary: true, choice: choiceOf(state) },
+  // Web search: ChatGPT's search hint (in the address), DeepSeek's Search switch. Off when romva says so (1.8.3: proposal steps).
+  options: { webSearch: state.webSearch !== false, temporary: true, choice: choiceOf(state) },
 });
 
 /**
@@ -195,14 +198,21 @@ async function openAiTask(taskId, { auto = false, site: knownSite = null } = {})
     await endAiTask(now, `The AI did not answer in ${limitOf(now) / 60_000} minutes.`);
   }
   const task = await api(`/api/upwork/ai-tasks/${encodeURIComponent(taskId)}`);
-  const made = await chrome.windows.create({ url: aiChatUrl(task.site), type: 'popup', width: 520, height: 720, left: windowLeft(task.site), top: 40, focused: !auto });
+  // 1.8.3: romva says whether the AI may search the web (a proposal step that only writes: no).
+  const webSearch = task.webSearch !== false;
+  const made = await chrome.windows.create({ url: aiChatUrl(task.site, webSearch), type: 'popup', width: 520, height: 720, left: windowLeft(task.site), top: 40, focused: !auto });
   const tabId = made.tabs?.[0]?.id;
   if (!tabId) throw new Error('betaU could not open a window.');
   const level = task.level === 'light' ? 'light' : 'deep';
-  const state = { taskId: task.id, site: task.site, kind: task.kind, level, choice: task.choice ?? null, auto: Boolean(task.auto), windowId: made.id, tabId, startedAt: Date.now() };
+  const state = { taskId: task.id, site: task.site, kind: task.kind, step: task.step ?? null, level, choice: task.choice ?? null, webSearch, auto: Boolean(task.auto), windowId: made.id, tabId, startedAt: Date.now() };
   await setAiState(state);
   await chrome.alarms.create(AI_ALARM, { periodInMinutes: 1 });
-  const what = task.kind === 'linkedin' ? (state.auto ? 'Quick find (people)' : 'Find people') : 'Find contact info';
+  const what =
+    task.kind === 'proposal'
+      ? `Proposal step ${task.step ?? '?'} (${aiName(task.site)})`
+      : task.kind === 'linkedin'
+        ? (state.auto ? 'Quick find (people)' : 'Find people')
+        : 'Find contact info';
   await log('ai', `Asking ${aiName(task.site)} for romva: ${what}${level === 'light' ? ', light model' : ''}.`);
   askInTab(tabId, askTask(state, task.question)).catch((error) =>
     finishAiTask({ taskId: task.id, error: `Could not work in the ${aiName(task.site)} window: ${error.message}` }),
@@ -273,14 +283,30 @@ async function waitBeforeSave(item) {
   return result;
 }
 
+/** Upwork's "Individual" (a personal account) and the like: no company (1.8.7). */
+const NOT_A_COMPANY =
+  /^(?:an? )?(?:individual(?: client)?|private(?: client| person| individual)?|personal|self[- ]employed|freelancer?|independent|confidential|undisclosed|not (?:specified|disclosed|given)|n\/?a|none|unknown|stealth(?: startup| mode)?)$/i;
+/** Upwork's company size, not a name: "Small company (2-9 people)", "Mid-sized company", "Large company" (1.8.8). */
+const COMPANY_SIZE =
+  /^(?:an? )?(?:(?:very )?(?:small|mid-?sized?|medium(?:-sized)?|large|big|tiny)(?: (?:company|business|team|firm|agency|organi[sz]ation))?|enterprise|startup|start-up|smb|sme)(?:\s*\(.*\))?$/i;
+const realCompany = (name) => {
+  const text = String((name && typeof name === 'object' ? name.value : name) ?? '').trim().replace(/[.!]+$/, '');
+  return text && !NOT_A_COMPANY.test(text) && !COMPANY_SIZE.test(text) ? text : '';
+};
+
+/** The job page names nobody: no name, no company ("Individual" is none); a city or country at most. */
+function pageKnowsNobody(job) {
+  return !job.clientName && !realCompany(job.clientCompany) && !(job.clientNames && job.clientNames.length);
+}
+
 /**
  * The quick find answered but found nothing about the client (1.6.6): no name,
  * no company, no website, no company LinkedIn/email/phone, nobody under
  * "people"; only a city or country at most, or no JSON at all. A name or
- * company betaU read on the page itself counts as found.
+ * company betaU read on the page itself counts as found ("Individual" does not).
  */
 function foundNothing(answer, job) {
-  if (job.clientName || job.clientCompany || (job.clientNames && job.clientNames.length)) return false;
+  if (!pageKnowsNobody(job)) return false;
   const text = String(answer || '');
   const start = text.indexOf('{');
   const end = text.lastIndexOf('}');
@@ -296,7 +322,8 @@ function foundNothing(answer, job) {
     return s !== '' && !/^(unknown|not (known|found|available)|n\/?a|none|null|-+|\?)$/i.test(s);
   };
   const company = a.company && typeof a.company === 'object' ? a.company : {};
-  const any = [a.client_name, a.poster_name, company.name, company.website, company.linkedin, company.email, company.phone].some(real);
+  // An AI's "Individual" under company.name is no company either.
+  const any = [a.client_name, a.poster_name, company.website, company.linkedin, company.email, company.phone].some(real) || Boolean(realCompany(company.name) && real(company.name));
   const more = [company.more_emails, company.more_phones].some((list) => Array.isArray(list) && list.some(real));
   const people = Array.isArray(a.people) && a.people.some((p) => p && typeof p === 'object' && real(p.name));
   return !any && !more && !people;
@@ -434,6 +461,14 @@ async function saveWaiting(item, quickFind) {
   // not answer (signed out, a check, no window) is no finding: the job is saved, as before.
   if (item.source === 'watch' && quickFind?.answer !== undefined && foundNothing(quickFind.answer, item.job)) {
     await log('info', `Skipped: ${aiName(quickFind.site)} found nothing about the client (only city/country at most) · ${item.job.title}`, { url: item.job.url });
+    await track({ id: item.job.upworkId, state: 'skipped', note: `${aiName(quickFind.site)} found nothing about the client` });
+    return;
+  }
+  // 1.8.7 (user, 2026-12-07): the AI did not answer (a timeout, no window, signed out) and the page
+  // names nobody — "Individual" and a country, say — so there is nothing to go on: skipped too.
+  if (item.source === 'watch' && quickFind?.failed && pageKnowsNobody(item.job)) {
+    await log('info', `Skipped: ${aiName(quickFind.site)} did not answer, and the job names nobody (only city/country at most) · ${item.job.title}`, { url: item.job.url });
+    await track({ id: item.job.upworkId, state: 'skipped', note: `${aiName(quickFind.site)} did not answer and the job names nobody` });
     return;
   }
   try {
@@ -444,6 +479,7 @@ async function saveWaiting(item, quickFind) {
     }
   } catch (error) {
     await log('error', `Could not save ${item.job.title}: ${error.message}`, { url: item.job.url });
+    await track({ id: item.job.upworkId, state: 'failed', note: `romva: ${error.message}` });
     if (item.tabId) await toast(item.tabId, `Could not save: ${error.message}`, true);
   }
 }
@@ -530,14 +566,19 @@ async function finishAiTask({ taskId, answer, error, unavailable = false }) {
   try {
     const result = await api(`/api/upwork/ai-tasks/${taskId}/answer`, { method: 'POST', body: { answer } });
     if (result && result.again && result.question) {
-      await log('ai', `${aiName(state.site)}: the answer was not the JSON asked for. Asking once more.`);
-      await chrome.tabs.update(state.tabId, { url: aiChatUrl(state.site) });
+      await log('ai', `${aiName(state.site)}: ${state.kind === 'proposal' ? 'the answer had no proposal text' : 'the answer was not the JSON asked for'}. Asking once more.`);
+      await chrome.tabs.update(state.tabId, { url: aiChatUrl(state.site, state.webSearch !== false) });
       askInTab(state.tabId, askTask(state, result.question)).catch((e) =>
         finishAiTask({ taskId, error: `Could not work in the ${aiName(state.site)} window: ${e.message}` }),
       );
       return;
     }
-    await log('ai', `${aiName(state.site)} answered: ${result && result.status === 'found' ? 'found' : result && result.status === 'not_found' ? 'nothing found' : 'done'}.`);
+    await log(
+      'ai',
+      state.kind === 'proposal'
+        ? `${aiName(state.site)} wrote proposal step ${state.step ?? '?'}${result && result.status === 'failed' ? ': no text' : ''}.`
+        : `${aiName(state.site)} answered: ${result && result.status === 'found' ? 'found' : result && result.status === 'not_found' ? 'nothing found' : 'done'}.`,
+    );
     await pauseAi(state.site, 0);
   } catch (e) {
     await log('error', `Could not hand ${aiName(state.site)}'s answer to romva: ${e.message}`);
@@ -616,7 +657,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       void log('ai', message.text);
       return false;
     case 'betaU:ai-task':
-      startAiTask(message.taskId, { auto: false }).then(sendResponse, (error) => sendResponse({ ok: false, error: error.message }));
+      // `auto` (1.8.3): Run all's later proposal steps, handed over by the page: a window that does not take the focus.
+      startAiTask(message.taskId, { auto: message.auto === true }).then(sendResponse, (error) => sendResponse({ ok: false, error: error.message }));
       return true;
     case 'betaU:who':
       whoAmI().then(sendResponse, (error) => sendResponse({ ok: false, error: error.message }));

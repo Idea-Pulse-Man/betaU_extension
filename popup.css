@@ -169,14 +169,67 @@ body.dashboard { padding: 0 1.5vw 32px; }
 #open-romva:hover { text-decoration: underline; }
 
 /* Activity */
-#log { list-style: none; margin: 0; padding: 0; max-height: calc(100vh - 150px); overflow-y: auto; }
-#log li { display: flex; gap: 10px; padding: 7px 4px 7px 10px; border-top: 1px solid var(--border); border-left: 3px solid transparent; word-break: break-word; font-size: 13px; }
-#log li .time { flex: none; width: 58px; color: var(--muted); font-size: 11.5px; padding-top: 2px; }
-#log li a { text-decoration: none; }
-#log li a:hover { text-decoration: underline; }
-#log li.log-saved { border-left-color: var(--accent); }
-#log li.log-error { border-left-color: var(--error); color: var(--error); }
-#log li.log-ai { border-left-color: #a371f7; }
+/* Activity (1.9.2): Jobs and Log tabs */
+.activity .panel-head { margin-bottom: 8px; }
+.tabs { display: inline-flex; gap: 2px; padding: 3px; background: var(--card); border: 1px solid var(--border); border-radius: 10px; }
+.tabs button { border: 0; background: transparent; color: var(--muted); font: inherit; font-weight: 600; font-size: 13.5px; padding: 5px 12px; border-radius: 7px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+.tabs button.on { background: var(--panel); color: var(--fg); box-shadow: 0 1px 2px rgb(0 0 0 / 0.25); }
+.tab-count { font-weight: 500; font-size: 11.5px; color: var(--muted); }
+.tab-count.bad { color: var(--error); }
+.tab-count:empty { display: none; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 10px; }
+.chip-btn { border: 1px solid var(--border); background: transparent; color: var(--muted); font: inherit; font-size: 12.5px; padding: 3px 10px; border-radius: 999px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+.chip-btn:hover { color: var(--fg); }
+.chip-btn.on { border-color: var(--accent); color: var(--fg); background: var(--accent-soft); }
+.chip-n { font-size: 11px; color: var(--muted); }
+.activity-list { list-style: none; margin: 0; padding: 0; max-height: calc(100vh - 190px); overflow-y: auto; }
+.empty-row { padding: 14px 4px; }
+
+/* status colours: pills, badges, a job's left edge */
+.pill, .badge, .step-state { flex: none; display: inline-block; font-size: 11px; font-weight: 650; letter-spacing: 0.2px; padding: 1px 8px; border-radius: 999px; white-space: nowrap; line-height: 18px; }
+.pill-ok, .badge-saved { background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); }
+.pill-busy, .badge-api { background: color-mix(in srgb, var(--busy) 18%, transparent); color: var(--busy); }
+.pill-warn { background: color-mix(in srgb, var(--warn) 20%, transparent); color: var(--warn); }
+.pill-bad, .badge-problem { background: color-mix(in srgb, var(--error) 18%, transparent); color: var(--error); }
+.pill-ai, .badge-ai { background: color-mix(in srgb, #a371f7 20%, transparent); color: #a371f7; }
+.pill-quiet, .badge-skipped, .badge-info { background: var(--card); color: var(--muted); border: 1px solid var(--border); line-height: 16px; }
+
+/* Jobs: one row per job */
+.job { border-top: 1px solid var(--border); border-left: 3px solid transparent; }
+.job-ok { border-left-color: var(--accent); }
+.job-busy { border-left-color: var(--busy); }
+.job-warn { border-left-color: var(--warn); }
+.job-bad { border-left-color: var(--error); }
+.job-ai { border-left-color: #a371f7; }
+.job > summary { list-style: none; display: flex; gap: 10px; align-items: flex-start; padding: 9px 6px 9px 10px; cursor: pointer; }
+.job > summary::-webkit-details-marker { display: none; }
+.job > summary:hover { background: var(--card); }
+.job > summary .pill { width: 78px; text-align: center; margin-top: 2px; }
+.job-main { flex: 1; min-width: 0; }
+.job-top { display: flex; gap: 8px; align-items: baseline; }
+.job-title { flex: 1; min-width: 0; font-weight: 600; font-size: 13.5px; text-decoration: none; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.job-title:hover { text-decoration: underline; }
+.job-how { font-size: 12px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 4px; margin-top: 1px; }
+.job-how .sep { opacity: 0.6; }
+.job-note { font-size: 12.5px; color: var(--muted); margin-top: 2px; }
+.job-bad .job-note { color: var(--error); }
+.job-warn .job-note { color: var(--warn); }
+.steps { list-style: none; margin: 0 0 8px 98px; padding: 4px 8px 4px 12px; border-left: 2px solid var(--border); font-size: 12.5px; }
+.steps li { display: flex; gap: 8px; align-items: baseline; padding: 3px 0; }
+.steps .step-state { min-width: 70px; text-align: center; }
+
+/* Log: by day, a badge per line */
+.log-day { position: sticky; top: 0; z-index: 1; background: var(--panel); font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.6px; color: var(--muted); padding: 8px 4px 4px; border-bottom: 1px solid var(--border); }
+.log-row { display: flex; gap: 8px; align-items: flex-start; padding: 7px 4px 7px 8px; border-top: 1px solid var(--border); font-size: 13px; line-height: 1.45; }
+.log-day + .log-row { border-top: 0; }
+.log-row .time { flex: none; width: 58px; color: var(--muted); font-size: 11.5px; padding-top: 2px; }
+.log-row .badge { width: 62px; text-align: center; margin-top: 1px; }
+.log-body { flex: 1; min-width: 0; color: var(--fg); text-decoration: none; overflow-wrap: anywhere; }
+a.log-body:hover .log-text { text-decoration: underline; }
+.log-text b { font-weight: 600; }
+.log-problem { background: color-mix(in srgb, var(--error) 7%, transparent); }
+.log-skipped .log-body, .log-info .log-body { color: color-mix(in srgb, var(--fg) 82%, var(--muted)); }
+.times { flex: none; font-size: 11px; color: var(--muted); border: 1px solid var(--border); border-radius: 999px; padding: 0 6px; }
 
 /* The filter sidebar (filter-panel.js), like Vollna's filters. */
 .filter-panel {
@@ -251,3 +304,26 @@ body.dashboard { padding: 0 1.5vw 32px; }
 .fp-info summary { color: var(--accent); font-size: 12px; }
 .fp-info p { margin: 4px 0 0; color: var(--muted); }
 
+
+/* The middle column (watched pages, pick a page, last job, rules) in bigger type (1.8.4). */
+.middle { font-size: 16px; }
+.middle h2 { font-size: 18px; }
+.middle .count { font-size: 15px; }
+.middle .small, .middle button.small, .middle .fp-label, .middle .fp-pill, .middle .fp-seg button, .middle .chip { font-size: 14.5px; }
+.middle button { font-size: 15px; }
+.middle .fp-help, .middle .fp-info, .middle .fp-info summary { font-size: 13.5px; }
+.middle .watch-name { font-size: 17px; }
+.middle .watch-state { font-size: 15px; }
+.middle .stats div { font-size: 13.5px; padding: 7px 2px; }
+.middle .stats b { font-size: 21px; }
+.middle .footer-links { font-size: 15.5px; }
+
+/* 1.9.0: the "Upwork API" line of a watched page */
+.api-line { margin-top: 4px; }
+.api-line .api-ok { color: var(--ok, #1f9d55); }
+.api-line .api-no { color: var(--warn); }
+
+/* 2.0.2: the live "Test Upwork API" result. */
+.api-test { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; display: grid; gap: 6px; }
+.api-test-line.ok b { color: var(--ok, #1f9d55); }
+.api-test-line.bad b { color: var(--warn); }

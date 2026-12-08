@@ -41,7 +41,7 @@
       <div class="columns">
         <aside class="filter-panel" id="filter-panel" aria-label="Filters"></aside>
 
-        <div class="column">
+        <div class="column middle">
           <section class="panel">
             <div class="panel-head">
               <h2>Watched pages <span class="count" id="watch-count"></span></h2>
@@ -62,6 +62,20 @@
             </div>
           </section>
 
+          <section class="panel">
+            <div class="panel-head">
+              <h2>Watch by Upwork API</h2>
+            </div>
+            <p class="muted small">No reload and no preview: every few minutes betaU sends Upwork’s job search with that page’s settings from inside its tab, signed in as the page is, and reads each new job in full by Upwork’s job-details request (client, reviews, category). The tab only has to stay open. Set Upwork’s filters on a search page, then press <b>Watch by API</b> next to it. betaU’s filters on the left then check every new job.</p>
+            <ul class="pages" id="api-pages"></ul>
+            <div class="row wrap">
+              <button class="secondary" id="api-test-btn">Test Upwork API</button>
+              <span class="muted small">Sends betaU’s own Upwork search (the settings of your last-used Upwork search tab) and reads the newest job in full. Nothing is saved to romva.</span>
+            </div>
+            <div class="api-test" id="api-test" hidden></div>
+            <p class="muted small">betaU uses the sign-in the page itself sends (it notes it when the page searches or opens a preview, in Chrome’s memory only). Not noted yet (betaU or Chrome just started): the first check searches once by the page’s search box. When the API does not work (signed out of Upwork, Cloudflare’s check), that check or that job goes the page’s way.</p>
+          </section>
+
           <section class="panel" id="here" hidden></section>
 
           <section class="panel" id="waiting" hidden>
@@ -72,9 +86,15 @@
           <section class="panel" id="last" hidden></section>
 
           <details class="panel defaults" id="defaults">
-            <summary><h2>Rules for new pages</h2><span class="muted small" id="defaults-say"></span></summary>
-            <p class="muted small">A page you start watching gets these. Each watched page has its own rules: change them on its card above.</p>
+            <summary><h2>Rules for new page watches</h2><span class="muted small" id="defaults-say"></span></summary>
+            <p class="muted small">A page you start watching (Watch, the romva button, Alt+W) gets these. Each watched page has its own rules: change them on its card above.</p>
             <div id="defaults-rules"></div>
+          </details>
+
+          <details class="panel defaults" id="api-defaults">
+            <summary><h2>Rules for new API watches</h2><span class="muted small" id="api-defaults-say"></span></summary>
+            <p class="muted small">A page you watch by Upwork API gets these. Each API watch has its own rules: change them on its card above.</p>
+            <div id="api-defaults-rules"></div>
           </details>
 
           <div class="footer-links">
@@ -85,10 +105,15 @@
 
         <section class="column panel activity">
           <div class="panel-head">
-            <h2>Activity</h2>
+            <div class="tabs" role="tablist" aria-label="Activity">
+              <button type="button" role="tab" id="tab-jobs" data-tab="jobs">Jobs <span class="tab-count" id="jobs-count"></span></button>
+              <button type="button" role="tab" id="tab-log" data-tab="log">Log <span class="tab-count" id="log-count"></span></button>
+            </div>
             <button class="link" id="clear-log">Clear</button>
           </div>
-          <ol id="log"></ol>
+          <div class="chips" id="activity-chips" role="group" aria-label="Show"></div>
+          <ol id="jobs" class="activity-list" hidden></ol>
+          <ol id="log" class="activity-list"></ol>
         </section>
       </div>
     </section>

@@ -70,7 +70,9 @@
     const list = current[field.key];
     const mode = localStorage.getItem(`betaU.mode.${field.key}`) || 'tags';
     const add = (text) => {
-      const more = String(text).split(/[,\n]/).map((w) => w.trim()).filter(Boolean);
+      let more = String(text).split(/[,\n]/).map((w) => w.trim()).filter(Boolean);
+      // 2.0.1: a name from the list with a comma of its own ("Web, Mobile & Software Dev") stays whole.
+      if (field.list) more = F.joinKnown(more, F.LISTS[field.list]);
       if (more.length) set(field.key, [...current[field.key], ...more], { redraw: true });
     };
     const modeBtn = (name, label) =>
@@ -94,7 +96,10 @@
       oninput: (e) => {
         const v = e.target.value;
         const picked = e.inputType === 'insertReplacementText' || e.inputType === undefined;
-        if (/[,\n]/.test(v) || (picked && field.list && F.LISTS[field.list].includes(v))) add(v);
+        const names = field.list ? F.LISTS[field.list] : [];
+        // Still typing a name that has a comma ("Web, Mob…"): not cut at the comma yet.
+        const typingName = names.some((n) => n.toLowerCase().startsWith(v.trim().toLowerCase()) && n.toLowerCase() !== v.trim().toLowerCase());
+        if ((picked && names.includes(v)) || (/[,\n]/.test(v) && !typingName)) add(v);
       },
       onblur: (e) => e.target.value.trim() && add(e.target.value),
     });

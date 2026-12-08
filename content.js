@@ -200,6 +200,8 @@
     const root = v.root || jobRoot(v.panel, hint.title);
     const own = text(root);
     const visible = P.fromText(own);
+    // 1.8.5: the screening questions, for romva's proposal step 2 ([] : the job asks none).
+    visible.screeningQuestions = P.screeningQuestions(own);
     // The client's reviews can be drawn outside the job's own part of a full page.
     const body = v.panel ? '' : text(document.body);
     if (!visible.clientName && !v.panel) {
@@ -559,11 +561,22 @@
     }
   }
 
+  // ---------------------------------------------------------------- Upwork's own API requests (1.9.0)
+
+  /** A request to Upwork's API the page made (gql-hook.js, in the page's world): passed to betaU. */
+  function onGql(event) {
+    if (event.source !== window || event.origin !== location.origin || !event.data || event.data.betaUGql !== 1) return;
+    const { rec, json } = event.data;
+    if (!rec || typeof rec.alias !== 'string' || typeof rec.url !== 'string') return;
+    talk({ type: 'betaU:gql', rec, json: json || null }).catch(() => undefined);
+  }
+
   /** This copy of betaU stops: its button, timers and observer go (the new betaU puts its own). */
   let pageTimer = 0;
   function retire() {
     clearInterval(pageTimer);
     clearTimeout(cardsTimer);
+    window.removeEventListener('message', onGql);
     observer.disconnect();
     button?.remove();
     button = null;
@@ -626,4 +639,7 @@
   // Is this page watched already (betaU reloaded, the page refreshed by the watch)?
   talk({ type: 'betaU:watch-status' }).then((r) => r && r.watching && setWatched(true), () => undefined);
   observer.observe(document.body, { childList: true, subtree: true });
+  // The requests the page made before this script started are sent again by gql-hook.js.
+  window.addEventListener('message', onGql);
+  window.postMessage({ betaUGqlHello: 1 }, location.origin);
 })();

@@ -25,6 +25,10 @@
  * - While a page is watched, romva hears from betaU every minute (POST
  *   /api/upwork/watch), and once when the watch stops: a stop the user did not
  *   ask for (the tab closed, signed out of Upwork) is a Telegram alert there.
+ * - gql.js (1.9.0): the refresh method "Upwork API": the page's own Upwork
+ *   search (POST /api/graphql/v1?alias=userJobSearch) and a job's details
+ *   request are sent again from the watched tab, instead of reloading the page
+ *   and opening each job; the page's way when that does not work.
  * - ai.js: an AI asked in a new window: the quick find of a job betaU read,
  *   before it is saved (saveTab), and a search the user started on romva.
  *   Reading jobs uses no AI.
@@ -46,7 +50,7 @@ const CLOUDFLARE_WAIT_MS = 3 * 60_000;
 /** The shortest gap between two job tabs (Watch rules can make it longer). */
 const OPEN_GAP_MS = 4_000;
 const SEEN_MAX = 20_000;
-const LOG_MAX = 200;
+const LOG_MAX = 400;
 
 // ------------------------------------------------------------------ storage
 
@@ -59,17 +63,34 @@ const session = {
   set: (values) => chrome.storage.session.set(values),
 };
 
+/** 2.0.0: the rules a new "Watch by Upwork API" starts with (its own panel, apart from page watches). */
+const API_DEFAULTS = { apiReloadMinutes: 5, apiOpenGapSeconds: 30 };
+
 async function settings() {
-  const s = await local.get(DEFAULTS);
+  const s = await local.get({ ...DEFAULTS, apiReloadMinutes: null, apiOpenGapSeconds: null });
+  // Before 2.0.0 "Upwork API" was a refresh method of a page's rules: its minutes become the API watch's own.
+  if (s.refreshMethod === 'api') {
+    const moved = {
+      refreshMethod: 'soft',
+      apiReloadMinutes: s.apiReloadMinutes ?? s.reloadMinutes,
+      apiOpenGapSeconds: s.apiOpenGapSeconds ?? s.openGapSeconds,
+    };
+    await local.set(moved);
+    Object.assign(s, moved);
+  }
   return {
     server: String(s.server || DEFAULTS.server).replace(/\/+$/, ''),
     maxTabs: Math.min(5, Math.max(1, Number(s.maxTabs) || 1)),
     reloadMinutes: Math.min(240, Math.max(2, Number(s.reloadMinutes) || 10)),
     // Watch rules (1.6.2): seconds between opening two job tabs, and how the watched page is refreshed.
     openGapSeconds: Math.min(600, Math.max(OPEN_GAP_MS / 1000, Math.round(Number(s.openGapSeconds)) || OPEN_GAP_MS / 1000)),
+    // A page watch: 'page' reloads it, 'soft' searches again by its search box (2.0.0: "Upwork API" is a watch of its own).
     refreshMethod: s.refreshMethod === 'soft' ? 'soft' : 'page',
     // 1.7.0: read each job in its preview on the watched page (the user's choice), or in a new tab.
     openIn: s.openIn === 'tab' ? 'tab' : 'preview',
+    // 2.0.0: a new "Watch by Upwork API": check every … min, the next job every … s.
+    apiReloadMinutes: Math.min(240, Math.max(2, Math.round(Number(s.apiReloadMinutes)) || API_DEFAULTS.apiReloadMinutes)),
+    apiOpenGapSeconds: Math.min(600, Math.max(OPEN_GAP_MS / 1000, Math.round(Number(s.apiOpenGapSeconds)) || API_DEFAULTS.apiOpenGapSeconds)),
   };
 }
 
@@ -77,6 +98,48 @@ async function log(kind, text, extra = {}) {
   const { log: entries = [] } = await local.get({ log: [] });
   entries.unshift({ at: Date.now(), kind, text, ...extra });
   await local.set({ log: entries.slice(0, LOG_MAX) });
+}
+
+// ------------------------------------------------------------------ each job's status (1.9.2, the dashboard's Jobs tab)
+
+/** The jobs, newest first, for the dashboard. */
+async function boardList() {
+  const { board = {} } = await local.get({ board: {} });
+  return Object.values(board).sort((a, b) => b.at - a.at);
+}
+
+/**
+ * local `board`: { [upworkId]: { id, title, url, where, read, ai, state, note, at, steps: [{ at, state, note }] } }.
+ *   state  found | skipped | reading | retry | asking | saved | updated | failed | removed
+ *   read   how the job was read: api (Upwork API) | preview | tab | hand (saved from its tab)
+ *   ai     how its quick find ran: "Gemini (window)", "Gemini (your API key)"
+ * The newest BOARD_MAX jobs are kept.
+ */
+const BOARD_MAX = 300;
+let boardLock = Promise.resolve();
+
+/** One step of one or more jobs: track([{ id, title?, url?, where?, read?, ai?, state, note? }]). */
+function track(items) {
+  const list = (Array.isArray(items) ? items : [items]).filter((i) => i && i.id);
+  if (!list.length) return Promise.resolve();
+  const run = boardLock.then(async () => {
+    const { board = {} } = await local.get({ board: {} });
+    const now = Date.now();
+    for (const { id, state, note = '', ...rest } of list) {
+      const was = board[id] || { id, steps: [] };
+      const known = Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== undefined && v !== null && v !== ''));
+      const steps = state ? [...(was.steps || []), { at: now, state, note }].slice(-15) : was.steps || [];
+      board[id] = { ...was, ...known, ...(state ? { state, note } : {}), at: now, steps };
+    }
+    const ids = Object.keys(board);
+    if (ids.length > BOARD_MAX) {
+      ids.sort((a, b) => board[b].at - board[a].at);
+      for (const id of ids.slice(BOARD_MAX)) delete board[id];
+    }
+    await local.set({ board });
+  });
+  boardLock = run.catch(() => undefined);
+  return run;
 }
 
 const todayKey = () => new Date().toLocaleDateString('en-CA');
@@ -300,6 +363,9 @@ async function readJob(tabId, hint = null) {
       const [result] = await chrome.scripting.executeScript({ target: { tabId }, world: 'MAIN', func: grabState, args: [id || null, panel] });
       state = result?.result ? P.fromState(result.result) : null;
       stateExtras = result?.result ? P.extrasFromState(result.result) : {};
+      // 1.8.5: the screening questions in Upwork's own data, where it has them.
+      const questions = result?.result ? P.questionsFromState(result.result) : null;
+      if (state && questions) state.screeningQuestions = questions;
     } catch {
       state = null;
     }
@@ -352,17 +418,32 @@ async function withAllReviews(tabId, job, hint = null) {
  *    (or why there is none). romva asks nothing more for it.
  */
 async function saveTab(tabId, source, hint = null) {
-  let job = await readJob(tabId, hint);
+  const job = await readJob(tabId, hint);
   const problem = P.problem(job);
   if (problem) throw new Error(problem);
   // A watch's preview (1.7.0): the panel must show the job whose card was clicked.
   if (hint?.id && job.upworkId !== hint.id) throw new Error(`the preview showed another job (${job.title || job.upworkId})`);
+  return saveJob(job, source, { tabId, hint });
+}
+
+/**
+ * A job read (on a tab, or by Upwork's API, 1.9.0) saved as above from step 2 on. `tabId`: the
+ * tab it was read on, whose client reviews are opened in full; none for one read by the API
+ * (its answer has the whole history).
+ */
+async function saveJob(job, source, { tabId = null, hint = null } = {}) {
+  const problem = P.problem(job);
+  if (problem) throw new Error(problem);
   // A watch skips a job that does not match before anything costly: no AI, nothing to romva.
   // Saved by hand, it is saved all the same (the user's choice, 1.6.0); the toast says why it does not match.
   const unmatched = F.check(job, await currentFilter());
-  if (unmatched && source === 'watch') return { job, unmatched };
+  const who = { id: job.upworkId, title: job.title, url: job.url, ...(source === 'page' ? { read: 'hand' } : {}) };
+  if (unmatched && source === 'watch') {
+    await track({ ...who, state: 'skipped', note: `read in full: ${unmatched}` });
+    return { job, unmatched };
+  }
   const mismatch = unmatched || null;
-  job = await withAllReviews(tabId, job, hint);
+  if (tabId) job = await withAllReviews(tabId, job, hint);
   const { ask, why } = await quickFindAsk(job);
   if (why === 'key') {
     // With the user's API key (1.6.7): romva asks before the save too (ai.js startApiRun), so a watch's
@@ -370,6 +451,7 @@ async function saveTab(tabId, source, hint = null) {
     const started = await startApiRun(job, source, tabId);
     if (started) {
       await markSeen([job.upworkId]);
+      await track({ ...who, ai: `${aiName(started.site)} (your API key)`, state: 'asking', note: `romva asks ${aiName(started.site)} with your API key, then saves` });
       return { job, waiting: true, site: started.site, mismatch };
     }
   }
@@ -379,6 +461,7 @@ async function saveTab(tabId, source, hint = null) {
       // Seen now: the watch does not open it again while it waits.
       await markSeen([job.upworkId]);
       await log('ai', `Read: ${job.title}. Asking ${aiName(ask.site)} about the client, then saving.`, { url: job.url });
+      await track({ ...who, ai: `${aiName(ask.site)} (window)`, state: 'asking', note: `asking ${aiName(ask.site)} in its window, then saves` });
       return { job, waiting: true, site: ask.site, mismatch };
     }
     return { ...(await sendJob(job, source, { site: ask.site, failed: waiting.why })), mismatch };
@@ -412,6 +495,8 @@ async function sendJob(job, source, quickFind = null) {
   await local.set({ lastJob: { at: Date.now(), title: job.title, upworkId: job.upworkId, found, total, missing } });
   const how = quickFind ? (quickFind.answer ? ` (with ${aiName(quickFind.site)}'s find)` : ` (${aiName(quickFind.site)}: ${quickFind.failed})`) : '';
   await log(created ? 'saved' : 'updated', `${created ? 'Saved' : 'Updated'}: ${job.title}${how}`, { url: job.url, found, total });
+  const aiSaid = quickFind ? (quickFind.answer ? `with ${aiName(quickFind.site)}’s find` : `${aiName(quickFind.site)}: ${quickFind.failed}`) : 'no quick find';
+  await track({ id: job.upworkId, title: job.title, url: job.url, ...(source === 'page' ? { read: 'hand' } : {}), state: created ? 'saved' : 'updated', note: `${found} of ${total} details · ${aiSaid}` });
   // A search romva still queues for betaU (an older flow, a click on romva): taken a moment later.
   setTimeout(() => void takeNextTask(), 4000);
   return { job, created, found, total, missing };
@@ -427,6 +512,7 @@ async function toast(tabId, text, error = false) {
 
 async function saveFromUser(tabId) {
   try {
+    await track({ id: P.jobIdFrom((await chrome.tabs.get(tabId).catch(() => null))?.url || ''), read: 'hand', state: 'reading', note: 'saved by you from its tab' });
     const saved = await saveTab(tabId, 'page');
     const note = saved.mismatch ? ` · Doesn't match your filters: ${saved.mismatch}` : '';
     if (saved.waiting) {
@@ -446,6 +532,8 @@ async function saveFromUser(tabId) {
 // ------------------------------------------------------------------ watching pages (watch.js, 1.8.0: several at once)
 
 importScripts('watch.js');
+// Upwork's own API from the watched tab (1.9.0): the refresh method "Upwork API".
+importScripts('gql.js');
 
 /**
  * The toolbar icon opens betaU's dashboard as a full tab (1.5.3; it was a side
@@ -474,6 +562,8 @@ async function intoOpenTabs() {
     if (!tab.id || tab.discarded) continue;
     try {
       await chrome.scripting.insertCSS({ target: { tabId: tab.id }, files: ['content.css'] });
+      // 1.9.0: the page's own API requests are noted from now on (its earlier ones were not seen).
+      await chrome.scripting.executeScript({ target: { tabId: tab.id }, world: 'MAIN', files: ['gql-hook.js'] }).catch(() => undefined);
       await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['lib/upwork-parse.js', 'lib/reviews.js', 'content.js'] });
     } catch {
       // A tab that cannot take it (still loading, an error page): its next load does.

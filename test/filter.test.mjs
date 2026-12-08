@@ -234,3 +234,18 @@ test('counts and summary follow what is shown', () => {
   assert.deepEqual(F.summary({ ranks: ['good', 'excellent'], usJobs: 'exclude', jss: 'no90' }), ['client good / excellent', 'U.S.-only jobs: exclude', 'no JSS 90%+ jobs']);
   assert.equal(new URL(F.searchUrl({ advanced: true, query: 'react AND NOT php' })).searchParams.get('q'), 'react AND NOT php');
 });
+
+// 2.0.1: "Web, Mobile & Software Dev" was saved cut at its comma, and a chosen category did not take in
+// its subcategories (Upwork labels a job "Mobile Development"), so such jobs were skipped.
+test('a category with a comma is kept whole, and takes in its subcategories', () => {
+  const f = F.normalize({ categories: ['Web', 'Mobile & Software Dev', 'NFT', 'AR/VR & Game Art'] });
+  assert.deepEqual(f.categories, ['Web, Mobile & Software Dev', 'NFT, AR/VR & Game Art']);
+  const job = (category) => ({ title: 't', description: 'd', category });
+  assert.equal(F.check(job('Mobile Development'), f), null);
+  assert.equal(F.check(job('Scripts & Utilities'), f), null);
+  assert.equal(F.check(job('ERP/CRM Software'), f), 'ERP/CRM Software');
+  // Excluding a category excludes its subcategories too.
+  const not = F.normalize({ notCategories: ['IT & Networking'] });
+  assert.equal(F.check(job('ERP/CRM Software'), not), 'ERP/CRM Software');
+  assert.equal(F.check(job('Web Development'), not), null);
+});
