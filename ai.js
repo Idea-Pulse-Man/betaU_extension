@@ -684,12 +684,30 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
   }
   let ended = false;
   for (const state of states) {
-    if (isLive(state)) continue;
+    if (isLive(state)) {
+      // 2.0.8: stopped on romva (the Stop by "Finding…"): the window closes, nothing is sent.
+      if (!state.local && (await stoppedOnRomva(state))) {
+        await endAiTask(state, null);
+        await log('ai', `${aiName(state.site)}: the search was stopped on romva; its window is closed.`);
+        ended = true;
+      }
+      continue;
+    }
     await endAiTask(state, `${aiName(state.site)} did not answer in ${limitOf(state) / 60_000} minutes.`);
     ended = true;
   }
   if (ended) void takeNextTask();
 });
+
+/** romva's search has ended without betaU (the user pressed Stop): romva answers 409 (or 404: gone). */
+async function stoppedOnRomva(state) {
+  try {
+    await api(`/api/upwork/ai-tasks/${encodeURIComponent(state.taskId)}?peek=1`);
+    return false;
+  } catch (error) {
+    return error?.status === 409 || error?.status === 404;
+  }
+}
 
 chrome.windows.onRemoved.addListener(async (windowId) => {
   const state = await aiStateWhere((s) => s.windowId === windowId);
