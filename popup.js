@@ -434,6 +434,7 @@ const STATE = {
   found: ['Waiting', 'busy'],
   reading: ['Reading', 'busy'],
   retry: ['Retrying', 'warn'],
+  queued: ['Waiting for AI', 'busy'],
   asking: ['Asking AI', 'ai'],
   saved: ['Saved', 'ok'],
   updated: ['Updated', 'ok'],
@@ -442,7 +443,7 @@ const STATE = {
   removed: ['Removed', 'quiet'],
 };
 const READ = { api: 'Upwork API', preview: 'Preview', tab: 'New tab', hand: 'Saved by you' };
-const IN_PROGRESS = new Set(['found', 'reading', 'retry', 'asking']);
+const IN_PROGRESS = new Set(['found', 'reading', 'retry', 'queued', 'asking']);
 const JOB_SHOWS = [
   ['all', 'All', () => true],
   ['progress', 'In progress', (j) => IN_PROGRESS.has(j.state)],

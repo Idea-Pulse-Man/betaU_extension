@@ -148,6 +148,21 @@ answer (`quickFind: { site, answer, via: 'api' }`) or skips it as above. The run
 restarted worker goes on with them. romva's search failed: saved with the reason. romva restarted (404): saved at once, and
 romva searches after the save. More than 6 minutes, or an older romva: saved without it.
 
+**The quick find's backup (2.1.0).** On romva, My profile → AI per method → **Quick find · backup** (Off until you pick an AI):
+the AI that takes a job while the quick find's own AI is busy. romva sends it with the question (`backup: { site, via:
+'window', choice }`, or `{ site, via: 'key' }`). The line then has two lanes, one job each at a time:
+
+- A waiting job takes its own AI's window when that is free, else the backup: another AI's window (the same question), or
+  your API key on the backup, which romva asks with (`POST /api/upwork/quick-find/run` with `backup: true`). The backup in
+  the very window the quick find already uses is no second lane, and is not used.
+- A job one lane could not answer (5 minutes, signed out, a check, its window closed, the key failed) goes back to the front
+  of the line for the other lane, instead of being saved (or a watch's skipped) without an answer.
+- Jobs you save by hand go ahead of the watch's jobs in the line. One already waiting, or asked now, that you save by hand
+  is not asked twice: it becomes yours (saved even when nothing is found) and moves ahead.
+- The Jobs tab says **Waiting for AI** for a job in line and **Asking AI** only for the one each lane asks now.
+- When an AI's window has not answered in its time, the log notes what the window showed first (the page hidden or not,
+  questions sent, answers, whether the answer has its end buttons, whether the question is still in the box).
+
 ### The quick find romva queues (1.4.0, older betaU)
 
 For a job saved without the question above (an older betaU), after each save romva finds the job poster and the company's CEO or founders without AI, then

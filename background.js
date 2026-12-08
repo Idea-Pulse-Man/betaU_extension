@@ -110,7 +110,7 @@ async function boardList() {
 
 /**
  * local `board`: { [upworkId]: { id, title, url, where, read, ai, state, note, at, steps: [{ at, state, note }] } }.
- *   state  found | skipped | reading | retry | asking | saved | updated | failed | removed
+ *   state  found | skipped | reading | retry | queued (2.1.0: in line for the quick find's AI) | asking | saved | updated | failed | removed
  *   read   how the job was read: api (Upwork API) | preview | tab | hand (saved from its tab)
  *   ai     how its quick find ran: "Gemini (window)", "Gemini (your API key)"
  * The newest BOARD_MAX jobs are kept.
@@ -444,7 +444,7 @@ async function saveJob(job, source, { tabId = null, hint = null } = {}) {
   }
   const mismatch = unmatched || null;
   if (tabId) job = await withAllReviews(tabId, job, hint);
-  const { ask, why } = await quickFindAsk(job);
+  const { ask, why, backup } = await quickFindAsk(job);
   if (why === 'key') {
     // With the user's API key (1.6.7): romva asks before the save too (ai.js startApiRun), so a watch's
     // job it found nothing about is never sent. Not started (an older romva): saved at once, as before.
@@ -456,12 +456,19 @@ async function saveJob(job, source, { tabId = null, hint = null } = {}) {
     }
   }
   if (ask) {
-    const waiting = await waitBeforeSave({ job, source, ask, tabId: source === 'page' ? tabId : null });
+    const waiting = await waitBeforeSave({ job, source, ask, backup, tabId: source === 'page' ? tabId : null });
     if (waiting.ok) {
       // Seen now: the watch does not open it again while it waits.
       await markSeen([job.upworkId]);
-      await log('ai', `Read: ${job.title}. Asking ${aiName(ask.site)} about the client, then saving.`, { url: job.url });
-      await track({ ...who, ai: `${aiName(ask.site)} (window)`, state: 'asking', note: `asking ${aiName(ask.site)} in its window, then saves` });
+      if (waiting.already) {
+        // Already in line (or asked now): the board shows it again as such, saved by you when you did.
+        await track({ ...who, state: waiting.already === 'asking' ? 'asking' : 'queued', note: `${source === 'page' ? 'saved by you · ' : ''}${waiting.already === 'asking' ? 'its AI is asking now' : 'already in line for the AI'}, then saves` });
+        return { job, waiting: true, site: ask.site, mismatch };
+      }
+      // 2.1.0: in line for its AI's window, or the backup's when that AI is busy with another job.
+      const or = backup ? ` (or the backup, ${aiName(backup.site)}${backup.via === 'key' ? ' with your API key' : ''}, when ${aiName(ask.site)} is busy)` : '';
+      await log('ai', `Read: ${job.title}. Asking ${aiName(ask.site)}${or} about the client, then saving.`, { url: job.url });
+      await track({ ...who, ai: `${aiName(ask.site)} (window)${backup ? ` · backup ${aiName(backup.site)}` : ''}`, state: 'queued', note: `waiting for ${aiName(ask.site)}${backup ? ` or ${aiName(backup.site)}` : ''}, then saves` });
       return { job, waiting: true, site: ask.site, mismatch };
     }
     return { ...(await sendJob(job, source, { site: ask.site, failed: waiting.why })), mismatch };
@@ -472,13 +479,17 @@ async function saveJob(job, source, { tabId = null, hint = null } = {}) {
 /**
  * What romva wants the quick-find AI asked about this job before it is saved:
  * { ask } for betaU's window, or { ask: null, why } (`key`: romva asks with the
- * user's API key, 1.6.7; anything else: save at once).
+ * user's API key, 1.6.7; anything else: save at once). 2.1.0: with `backup`, the
+ * AI that takes the job while the quick find's own is busy (My profile → AI per
+ * method → Quick find · backup): { site, via: 'window', choice } or { site, via: 'key' }.
  */
 async function quickFindAsk(job) {
   try {
     const result = await api('/api/upwork/quick-find/question', { method: 'POST', body: { job: forRomva(job) } });
     const ask = result && result.ask;
-    return ask && ask.site && ask.question ? { ask, why: null } : { ask: null, why: (result && result.why) || null };
+    const b = result && result.backup;
+    const backup = b && AI_NAMES[b.site] && (b.via === 'key' || (b.via === 'window' && b.site !== ask?.site)) ? b : null;
+    return ask && ask.site && ask.question ? { ask, why: null, backup } : { ask: null, why: (result && result.why) || null, backup: null };
   } catch {
     // An older romva, or unreachable for a moment: saved as before.
     return { ask: null, why: null };
