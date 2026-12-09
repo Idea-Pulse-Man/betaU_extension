@@ -473,3 +473,15 @@ To freelancer: Leo K. 5.0 Thanks Leo.`);
   // The AI's history keeps the freelancers' reviews only, as before (1.5.1).
   assert.ok(!P.clientHistory(`Client's recent history (1)\nA\n5.0 Thanks Anna.\nTo freelancer: Bob S. 5.0 Great, Bob.\nJan 2026 - Feb 2026`).includes('Bob'));
 });
+
+test('2.3.0: Upwork’s id of the client’s account goes to romva, never as a missing field', () => {
+  const P = globalThis.BetaUParse;
+  const state = { job: { ciphertext: '~021234567890123456', title: 'React app' }, buyer: { company: { companyId: '1424578901234567890', name: 'Tasty Apps' }, location: { country: 'United States' } } };
+  assert.equal(P.fromState(state).clientUpworkId, '1424578901234567890');
+  // The GraphQL shape: a number, under buyer.info (brought up by upwork-api.js) or plain.
+  assert.equal(P.fromState({ job: state.job, buyer: { companyId: 1424578901234 } }).clientUpworkId, '1424578901234');
+  assert.equal(P.fromState({ job: state.job, buyer: {} }).clientUpworkId, null);
+  const merged = P.merge(P.fromState(state), { url: 'https://www.upwork.com/jobs/~021234567890123456' });
+  assert.equal(merged.clientUpworkId, '1424578901234567890');
+  assert.ok(!P.coverage(merged).missing.includes('clientUpworkId'));
+});
