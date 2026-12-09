@@ -400,3 +400,15 @@ test('the Connects price, from the page’s own connects query', () => {
   assert.equal(U.connectsFrom({ data: { pricingJobPost: null } }), null);
   assert.equal(U.jobNumber('~022130042460360763660'), '2130042460360763660');
 });
+
+test("the API's history: Copy reviews gets only the client's own reviews of their freelancers (2.2.0)", () => {
+  const history = structuredClone(HISTORY);
+  history.data.clientWorkHistory.items[0].feedback = { comment: 'Sam was quick and careful.', score: 5 };
+  history.data.clientWorkHistory.items[0].startDate = '2025-03-01';
+  history.data.clientWorkHistory.items[0].endDate = '2025-04-10';
+  const d = U.withHistory(U.detailsFrom(AUTH_DETAILS), U.historyFrom(history));
+  assert.equal(d.context.clientReviews, 'Client’s reviews of freelancers (1)\n\nTheme tweak · Mar 2025 - Apr 2025\nTo Sam K. · Rating 5 of 5\nSam was quick and careful.');
+  assert.ok(!/Dana/.test(d.context.clientReviews));
+  // None written by the client: nothing to copy.
+  assert.equal(U.withHistory(U.detailsFrom(AUTH_DETAILS), U.historyFrom(HISTORY)).context.clientReviews, null);
+});

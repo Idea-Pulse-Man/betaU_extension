@@ -120,7 +120,8 @@ betaU saves a job in this order:
 
 1. It reads the job by its rules (no AI): the job, the client's box ("About the client": payment, rating, place, jobs
    posted, hire rate, open jobs, spent, hires, average rate, hours, company size, member since) and all their reviews
-   (the freelancers' reviews of the client only: the "To freelancer:" part is left out, 1.5.1).
+   (the freelancers' reviews of the client only: the "To freelancer:" part is left out, 1.5.1). The client's own reviews of
+   their freelancers (the "To freelancer:" parts) are sent apart as `context.clientReviews`, for romva's "Copy reviews" (2.2.0).
 2. It asks romva what to ask your quick-find AI (`POST /api/upwork/quick-find/question`). The question has the title,
    description, the client's box and numbers, and their reviews, and asks for the poster's name, company, city and
    country, and the poster's and the company's CEO or founders with LinkedIn, email and phone.
