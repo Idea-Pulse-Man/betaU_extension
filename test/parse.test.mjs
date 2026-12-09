@@ -411,3 +411,65 @@ Activity on this job`;
   // Never sent to romva: not one of the fields it keeps.
   assert.ok(!P.FIELDS.includes('extras'));
 });
+
+test("Copy reviews: only the client's own reviews of their freelancers (2.2.0)", () => {
+  // One line each, dates after the review.
+  const a = P.clientOwnReviews(`Client's recent history (4)
+Dietitians to help improve an AI model
+Rating is 5 out of 5.
+5.0
+Was a clearly communicated project with set goals and expectations. Thank you!
+To freelancer: Emily N.No feedback given
+Nov 2023 - May 2025
+6 hrs @ $67.01/hr
+Billed: $311.20
+Ecommerce website content and testing
+Rating is 5 out of 5.
+5.0 Allan is one of the best clients I have ever worked with.
+To freelancer: Junaise B.
+Rating is 5 out of 5.
+5.0 I have worked with Junaise for a few years. She was very versatile.
+Jun 2024 - May 2025
+52 hrs @ $10.00/hr
+Billed: $554.24
+Market research on cross-border e-commerce sellers
+5.0 Allan is such a fantastic client to work with.
+To freelancer: Peiting L. 4.5 Excellent sourcing agent. Will work with Peiting again.
+Nov 2022 - Jan 2025
+Billed: $1,359.78
+View more (12)
+Other open jobs by this Client (2)
+Logo design`);
+  assert.deepEqual(a, [
+    { title: 'Ecommerce website content and testing', dates: 'Jun 2024 - May 2025', freelancer: 'Junaise B.', rating: '5', review: 'I have worked with Junaise for a few years. She was very versatile.' },
+    { title: 'Market research on cross-border e-commerce sellers', dates: 'Nov 2022 - Jan 2025', freelancer: 'Peiting L.', rating: '4.5', review: 'Excellent sourcing agent. Will work with Peiting again.' },
+  ]);
+  const text = P.clientOwnReviewsText(a);
+  assert.ok(text.startsWith('Client’s reviews of freelancers (2)'));
+  assert.ok(text.includes('Ecommerce website content and testing · Jun 2024 - May 2025\nTo Junaise B. · Rating 5 of 5\nI have worked with Junaise'));
+  // The freelancers' reviews of the client are never in it.
+  assert.ok(!/Allan|clearly communicated|Emily/.test(text));
+
+  // Dates before the review, "To freelancer:" on its own line.
+  const b = P.clientOwnReviews(`Client’s recent history (2)
+Landing page
+Rating is 5 out of 5.
+5.0 Jan 2026 - Feb 2026
+Working with Anna was great.
+To freelancer: Bob S.
+Rating is 5 out of 5.
+Great work, Bob. Would hire... more
+Billed: $500.00
+Logo design
+5.0 Mar 2025 - Apr 2025
+It was a pleasure working with Sofia!
+To freelancer: Leo K. 5.0 Thanks Leo.`);
+  assert.deepEqual(b, [
+    { title: 'Landing page', dates: 'Jan 2026 - Feb 2026', freelancer: 'Bob S.', rating: '5', review: 'Great work, Bob. Would hire…' },
+    { title: 'Logo design', dates: 'Mar 2025 - Apr 2025', freelancer: 'Leo K.', rating: '5.0', review: 'Thanks Leo.' },
+  ]);
+  assert.deepEqual(P.clientOwnReviews('no history'), []);
+  assert.equal(P.clientOwnReviewsText([]), null);
+  // The AI's history keeps the freelancers' reviews only, as before (1.5.1).
+  assert.ok(!P.clientHistory(`Client's recent history (1)\nA\n5.0 Thanks Anna.\nTo freelancer: Bob S. 5.0 Great, Bob.\nJan 2026 - Feb 2026`).includes('Bob'));
+});

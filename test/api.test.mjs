@@ -328,3 +328,87 @@ test('search settings from a search page address match what Upwork’s page send
   assert.deepEqual(more.guessed, ['contractor_tier', 'payment_verified']);
   assert.deepEqual(more.ignored, ['location']);
 });
+
+// 2.0.9: jobAuthDetails as the live job preview got it (HAR, 2026-12-07; betaU's DETAILS query):
+// the job under `opening.job` (its title under `info`), qualifications and questions next to it,
+// the client under `buyer.info`, a new hourly job with no activity counted yet.
+const LIVE_DETAILS = {
+  data: {
+    jobAuthDetails: {
+      opening: {
+        job: {
+          postedOn: '2026-12-07T20:51:11.883Z',
+          workload: 'Less than 30 hrs/week',
+          contractorTier: 'IntermediateLevel',
+          description: 'I need a freelancer to keep my Drupal site secure.',
+          info: { ciphertext: '~022130042460360763660', id: '2130042460360763660', type: 'HOURLY', title: 'Drupal Security Maintenance', hideBudget: false, premium: false },
+          category: { name: 'Web Development' },
+          budget: { amount: 0, currencyCode: 'USD' },
+          engagementDuration: { label: 'More than 6 months', weeks: 30 },
+          extendedBudgetInfo: { hourlyBudgetMin: 11, hourlyBudgetMax: 22, hourlyBudgetType: 'DEFAULT' },
+          clientActivity: { lastBuyerActivity: null, totalApplicants: null, totalHired: null, totalInvitedToInterview: null, unansweredInvites: null, invitationsSent: null, numberOfPositionsToHire: 1 },
+        },
+        qualifications: { countries: null, regions: null, states: null, timezones: null, location: null, locations: null, type: 'ANY', localMarket: true, prefEnglishSkill: 'ANY' },
+        questions: [],
+      },
+      buyer: {
+        isPaymentMethodVerified: true,
+        info: {
+          location: { city: 'Austin', country: 'USA' },
+          stats: { totalAssignments: 2, hoursCount: 159.17, feedbackCount: 0, score: 0, totalJobsWithHires: 1, totalCharges: { amount: 11316.2 } },
+          company: { name: null, companyId: '1925643714262965300', contractDate: '2025-05-22T00:00:00.000Z', profile: { industry: 'Education', size: 10 } },
+          jobs: { openCount: 1, postedCount: 1 },
+          avgHourlyJobsRate: { amount: 67.95 },
+        },
+        workHistory: [{ status: 'ACTIVE', jobInfo: { title: 'Site care' }, contractorInfo: { contractorName: 'Ana P.' }, feedbackToClient: null }],
+      },
+      workLocation: { onSiteCity: null, onSiteCountry: null, onSiteType: null },
+    },
+  },
+};
+
+test('the live jobAuthDetails shape: location, hourly range, client box; what Upwork left empty', () => {
+  const j = U.detailsFrom(LIVE_DETAILS).job;
+  assert.equal(j.title, 'Drupal Security Maintenance');
+  assert.equal(j.payType, 'hourly');
+  assert.equal(j.hourlyMin, 11);
+  assert.equal(j.hourlyMax, 22);
+  assert.equal(j.locationLimit, 'Worldwide');
+  assert.equal(j.clientCity, 'Austin');
+  assert.equal(j.clientAvgHourly, 67.95);
+  assert.equal(j.clientJobsPosted, 1);
+  assert.deepEqual(U.emptyAtUpwork(LIVE_DETAILS).sort(), ['clientCompany', 'clientName', 'clientRating', 'fixedBudget', 'interviewing', 'invitesSent'].sort());
+  // No rate range set: Upwork has none.
+  const noRate = structuredClone(LIVE_DETAILS);
+  noRate.data.jobAuthDetails.opening.job.extendedBudgetInfo = { hourlyBudgetMin: null, hourlyBudgetMax: null };
+  assert.ok(U.emptyAtUpwork(noRate).includes('hourlyMin'));
+});
+
+test('where the freelancer must be, from the qualifications', () => {
+  assert.equal(U.locationLimitOf({ countries: ['United States'] }), 'U.S. only');
+  assert.equal(U.locationLimitOf({ countries: ['USA'], location: { country: 'USA' } }), 'U.S. only');
+  assert.equal(U.locationLimitOf({ countries: ['Canada', 'United Kingdom'] }), 'Only freelancers located in Canada, United Kingdom');
+  assert.equal(U.locationLimitOf({ regions: ['Europe'] }), 'Only freelancers located in Europe');
+  assert.equal(U.locationLimitOf({ countries: null, locations: [{ id: '123', type: 'COUNTRY' }] }), null);
+  assert.equal(U.locationLimitOf(null), null);
+  assert.equal(U.locationLimitOf({ countries: null }, { onSiteCity: 'Austin', onSiteState: 'TX', onSiteCountry: 'USA' }), 'Only freelancers located in Austin, TX, USA');
+});
+
+test('the Connects price, from the page’s own connects query', () => {
+  const answer = { data: { pricingJobPost: { price: 20, context: 'OTHER', auctionPrice: -1 }, connectsSummary: { connectsBalance: 0 } } };
+  assert.equal(U.connectsFrom(answer), 20);
+  assert.equal(U.connectsFrom({ data: { pricingJobPost: null } }), null);
+  assert.equal(U.jobNumber('~022130042460360763660'), '2130042460360763660');
+});
+
+test("the API's history: Copy reviews gets only the client's own reviews of their freelancers (2.2.0)", () => {
+  const history = structuredClone(HISTORY);
+  history.data.clientWorkHistory.items[0].feedback = { comment: 'Sam was quick and careful.', score: 5 };
+  history.data.clientWorkHistory.items[0].startDate = '2025-03-01';
+  history.data.clientWorkHistory.items[0].endDate = '2025-04-10';
+  const d = U.withHistory(U.detailsFrom(AUTH_DETAILS), U.historyFrom(history));
+  assert.equal(d.context.clientReviews, 'Client’s reviews of freelancers (1)\n\nTheme tweak · Mar 2025 - Apr 2025\nTo Sam K. · Rating 5 of 5\nSam was quick and careful.');
+  assert.ok(!/Dana/.test(d.context.clientReviews));
+  // None written by the client: nothing to copy.
+  assert.equal(U.withHistory(U.detailsFrom(AUTH_DETAILS), U.historyFrom(HISTORY)).context.clientReviews, null);
+});

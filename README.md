@@ -120,7 +120,8 @@ betaU saves a job in this order:
 
 1. It reads the job by its rules (no AI): the job, the client's box ("About the client": payment, rating, place, jobs
    posted, hire rate, open jobs, spent, hires, average rate, hours, company size, member since) and all their reviews
-   (the freelancers' reviews of the client only: the "To freelancer:" part is left out, 1.5.1).
+   (the freelancers' reviews of the client only: the "To freelancer:" part is left out, 1.5.1). The client's own reviews of
+   their freelancers (the "To freelancer:" parts) are sent apart as `context.clientReviews`, for romva's "Copy reviews" (2.2.0).
 2. It asks romva what to ask your quick-find AI (`POST /api/upwork/quick-find/question`). The question has the title,
    description, the client's box and numbers, and their reviews, and asks for the poster's name, company, city and
    country, and the poster's and the company's CEO or founders with LinkedIn, email and phone.
@@ -147,6 +148,21 @@ the job is saved with the reason, as before.
 answer (`quickFind: { site, answer, via: 'api' }`) or skips it as above. The runs wait in `storage.session` (`apiRuns`), so a
 restarted worker goes on with them. romva's search failed: saved with the reason. romva restarted (404): saved at once, and
 romva searches after the save. More than 6 minutes, or an older romva: saved without it.
+
+**The quick find's backup (2.1.0).** On romva, My profile → AI per method → **Quick find · backup** (Off until you pick an AI):
+the AI that takes a job while the quick find's own AI is busy. romva sends it with the question (`backup: { site, via:
+'window', choice }`, or `{ site, via: 'key' }`). The line then has two lanes, one job each at a time:
+
+- A waiting job takes its own AI's window when that is free, else the backup: another AI's window (the same question), or
+  your API key on the backup, which romva asks with (`POST /api/upwork/quick-find/run` with `backup: true`). The backup in
+  the very window the quick find already uses is no second lane, and is not used.
+- A job one lane could not answer (5 minutes, signed out, a check, its window closed, the key failed) goes back to the front
+  of the line for the other lane, instead of being saved (or a watch's skipped) without an answer.
+- Jobs you save by hand go ahead of the watch's jobs in the line. One already waiting, or asked now, that you save by hand
+  is not asked twice: it becomes yours (saved even when nothing is found) and moves ahead.
+- The Jobs tab says **Waiting for AI** for a job in line and **Asking AI** only for the one each lane asks now.
+- When an AI's window has not answered in its time, the log notes what the window showed first (the page hidden or not,
+  questions sent, answers, whether the answer has its end buttons, whether the question is still in the box).
 
 ### The quick find romva queues (1.4.0, older betaU)
 
@@ -278,7 +294,10 @@ refuses every sign-in, or Cloudflare's check: that check goes the page's way, th
 2.0.7: the page's sign-in expired (Upwork answers 401; an API watch never reloads the page, so the page does not renew it
 by itself): the page searches once by its search box, which renews it, and the job is read by the API again before any
 preview.
-Interviewing and invites are not asked (no filter uses them; one request less per job).
+Interviewing and invites come in the job in full (`clientActivity`; empty until Upwork counts any).
+2.0.9: each job's Connects price is read by the page's own connects query (`gql-query-get-connects-data`,
+`jobConnectsPriceFreelancer` with the job's number), and where the freelancer must be (Worldwide / U.S. only / Only
+freelancers located in …) from the job's `qualifications` and `workLocation`.
 
 ## Test Upwork API (2.0.2)
 
@@ -287,10 +306,13 @@ Upwork's search page sends its search (`userJobSearch`) and a preview sends the 
 Upwork's own queries (`lib/upwork-queries.js`, copied from a signed-in page) and sends them itself. **Test Upwork API**
 on the dashboard's *Watch by Upwork API* panel, from your last-used Upwork search tab: the search with that page's
 settings (`searchVariablesFromUrl`: `amount`, `category2_uid`, `subcategory2_uid`, `t`, `q`, `sort`; other filters sent by
-Upwork's facet names and listed as "to check"), then the newest job in full and its activity (interviewing, invites;
-Upwork refuses that one for some jobs). Each is tried with every sign-in the tab has (the page's recorded requests, then
+Upwork's facet names and listed as "to check"), then the newest job in full and its Connects price. Each is tried with every sign-in the tab has (the page's recorded requests, then
 its token cookies) until Upwork answers; the result shows which one worked (never the token), how many jobs, and which
-of the 33 details came. Nothing is saved to romva and no job is marked seen; the result is kept in `apiTest` and logged. 2.0.3: the search asks no `facets` (Upwork refuses them to the page's tokens). 2.0.4: the tokens a page shows its scripts (`oauth2_global_js_token` …) are refused the job search and the client's details ("not enough oauth2 permissions/scopes"); the page itself uses another sign-in, which betaU now notes from Chrome's own record of the page's requests (`webRequest`, `extraHeaders`; session memory only, `gqlAuth`) and tries first. betaU's own requests carry `x-betau` and are not noted.
+of the 33 details came. 2.0.9: the details that did not come are split in two: *Not read* (betaU's fault) and *Upwork
+has none for this job* (empty in Upwork's own answer: the other pay type's budget, no rate range set, a client with no
+city, company name, average rate, rating or reviews yet, no activity counted yet). The activity query
+(`gql-query-get-visitor-job-details`, `jobPubDetails`) is gone: it is the signed-out visitor's query and Upwork refuses
+it to signed-in pages, the page's own request included; the test reads the Connects price instead. Nothing is saved to romva and no job is marked seen; the result is kept in `apiTest` and logged. 2.0.3: the search asks no `facets` (Upwork refuses them to the page's tokens). 2.0.4: the tokens a page shows its scripts (`oauth2_global_js_token` …) are refused the job search and the client's details ("not enough oauth2 permissions/scopes"); the page itself uses another sign-in, which betaU now notes from Chrome's own record of the page's requests (`webRequest`, `extraHeaders`; session memory only, `gqlAuth`) and tries first. betaU's own requests carry `x-betau` and are not noted.
 
 ## Activity: Jobs and Log (1.9.2)
 
