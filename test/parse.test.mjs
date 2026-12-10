@@ -412,9 +412,9 @@ Activity on this job`;
   assert.ok(!P.FIELDS.includes('extras'));
 });
 
-test("Copy reviews: only the client's own reviews of their freelancers (2.2.0)", () => {
-  // One line each, dates after the review.
-  const a = P.clientOwnReviews(`Client's recent history (4)
+test("Copy reviews: the freelancers' reviews of the client, never the client's own of them (2.3.1)", () => {
+  // One line each, dates after the reviews.
+  const a = P.freelancerReviews(`Client's recent history (4)
 Dietitians to help improve an AI model
 Rating is 5 out of 5.
 5.0
@@ -432,8 +432,13 @@ Rating is 5 out of 5.
 Jun 2024 - May 2025
 52 hrs @ $10.00/hr
 Billed: $554.24
+Logo for a bakery
+No feedback given
+To freelancer: Tom R. 5.0 Lovely logo, thanks Tom.
+Feb 2024 - Mar 2024
+Billed: $90.00
 Market research on cross-border e-commerce sellers
-5.0 Allan is such a fantastic client to work with.
+4.5 Allan is such a fantastic client to work with.
 To freelancer: Peiting L. 4.5 Excellent sourcing agent. Will work with Peiting again.
 Nov 2022 - Jan 2025
 Billed: $1,359.78
@@ -441,21 +446,22 @@ View more (12)
 Other open jobs by this Client (2)
 Logo design`);
   assert.deepEqual(a, [
-    { title: 'Ecommerce website content and testing', dates: 'Jun 2024 - May 2025', freelancer: 'Junaise B.', rating: '5', review: 'I have worked with Junaise for a few years. She was very versatile.' },
-    { title: 'Market research on cross-border e-commerce sellers', dates: 'Nov 2022 - Jan 2025', freelancer: 'Peiting L.', rating: '4.5', review: 'Excellent sourcing agent. Will work with Peiting again.' },
+    { title: 'Dietitians to help improve an AI model', dates: 'Nov 2023 - May 2025', freelancer: 'Emily N.', rating: '5', review: 'Was a clearly communicated project with set goals and expectations. Thank you!' },
+    { title: 'Ecommerce website content and testing', dates: 'Jun 2024 - May 2025', freelancer: 'Junaise B.', rating: '5', review: 'Allan is one of the best clients I have ever worked with.' },
+    { title: 'Market research on cross-border e-commerce sellers', dates: 'Nov 2022 - Jan 2025', freelancer: 'Peiting L.', rating: '4.5', review: 'Allan is such a fantastic client to work with.' },
   ]);
-  const text = P.clientOwnReviewsText(a);
-  assert.ok(text.startsWith('Client’s reviews of freelancers (2)'));
-  assert.ok(text.includes('Ecommerce website content and testing · Jun 2024 - May 2025\nTo Junaise B. · Rating 5 of 5\nI have worked with Junaise'));
-  // The freelancers' reviews of the client are never in it.
-  assert.ok(!/Allan|clearly communicated|Emily/.test(text));
+  const text = P.freelancerReviewsText(a);
+  assert.ok(text.startsWith('Freelancers’ reviews of the client (3)'));
+  assert.ok(text.includes('Ecommerce website content and testing · Jun 2024 - May 2025\nFrom Junaise B. · Rating 5 of 5\nAllan is one of the best clients'));
+  // The client's own reviews of their freelancers are never in it.
+  assert.ok(!/versatile|Excellent sourcing|Lovely logo|bakery/.test(text));
 
-  // Dates before the review, "To freelancer:" on its own line.
-  const b = P.clientOwnReviews(`Client’s recent history (2)
+  // Dates before the review, "To freelancer:" on its own line, a review cut by "... more".
+  const b = P.freelancerReviews(`Client’s recent history (2)
 Landing page
 Rating is 5 out of 5.
 5.0 Jan 2026 - Feb 2026
-Working with Anna was great.
+Working with Anna was great. She knew... more
 To freelancer: Bob S.
 Rating is 5 out of 5.
 Great work, Bob. Would hire... more
@@ -465,11 +471,11 @@ Logo design
 It was a pleasure working with Sofia!
 To freelancer: Leo K. 5.0 Thanks Leo.`);
   assert.deepEqual(b, [
-    { title: 'Landing page', dates: 'Jan 2026 - Feb 2026', freelancer: 'Bob S.', rating: '5', review: 'Great work, Bob. Would hire…' },
-    { title: 'Logo design', dates: 'Mar 2025 - Apr 2025', freelancer: 'Leo K.', rating: '5.0', review: 'Thanks Leo.' },
+    { title: 'Landing page', dates: 'Jan 2026 - Feb 2026', freelancer: 'Bob S.', rating: '5', review: 'Working with Anna was great. She knew…' },
+    { title: 'Logo design', dates: 'Mar 2025 - Apr 2025', freelancer: 'Leo K.', rating: '5.0', review: 'It was a pleasure working with Sofia!' },
   ]);
-  assert.deepEqual(P.clientOwnReviews('no history'), []);
-  assert.equal(P.clientOwnReviewsText([]), null);
+  assert.deepEqual(P.freelancerReviews('no history'), []);
+  assert.equal(P.freelancerReviewsText([]), null);
   // The AI's history keeps the freelancers' reviews only, as before (1.5.1).
   assert.ok(!P.clientHistory(`Client's recent history (1)\nA\n5.0 Thanks Anna.\nTo freelancer: Bob S. 5.0 Great, Bob.\nJan 2026 - Feb 2026`).includes('Bob'));
 });
