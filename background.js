@@ -377,8 +377,8 @@ async function readJob(tabId, hint = null) {
   job.url = job.upworkId ? P.jobUrl(job.upworkId) : tab.url;
   // The client's box and reviews as shown: for the quick find's question, not kept by romva.
   const context = fromPage?.context;
-  if (context && (context.about || context.reviews || context.clientReviews))
-    job.context = { about: context.about || null, reviews: context.reviews || null, clientReviews: context.clientReviews || null };
+  if (context && (context.about || context.reviews || context.freelancerReviews))
+    job.context = { about: context.about || null, reviews: context.reviews || null, freelancerReviews: context.freelancerReviews || null };
   // For the filters only (1.6.0), never sent to romva: Upwork's own data where it has it, else what the page shows.
   const shown = Object.fromEntries(Object.entries(fromPage?.extras || {}).filter(([, v]) => v !== undefined));
   job.extras = stateForThis ? { ...shown, ...stateExtras } : shown;
@@ -446,6 +446,16 @@ async function saveJob(job, source, { tabId = null, hint = null } = {}) {
   const mismatch = unmatched || null;
   if (tabId) job = await withAllReviews(tabId, job, hint);
   const { ask, why, backup } = await quickFindAsk(job);
+  // 2.3.0: romva knows this client (Upwork's id of their account, or their key) from another job of theirs:
+  // no AI is asked again. Nobody was found then: a watch's job that names nobody is skipped, as 1.6.6 does.
+  // The watch logs it and marks it as it does a job that does not match (nothing goes to romva).
+  if (why === 'nobody' && source === 'watch' && pageKnowsNobody(job)) {
+    await track({ ...who, state: 'skipped', note: 'client searched before: nobody found' });
+    return { job, unmatched: 'this client was searched before (another job of theirs) and nobody was found' };
+  }
+  if (why === 'known' || why === 'nobody') {
+    await log('info', `Known client (another job of theirs): saved with what romva has, no AI asked · ${job.title}`, { url: job.url });
+  }
   if (why === 'key') {
     // With the user's API key (1.6.7): romva asks before the save too (ai.js startApiRun), so a watch's
     // job it found nothing about is never sent. Not started (an older romva): saved at once, as before.

@@ -204,8 +204,8 @@ async function readJobFromApi(tabId, entry) {
   const job = P.merge(d.job, card);
   job.upworkId = entry.id;
   job.url = P.jobUrl(entry.id);
-  if (d.context.about || d.context.reviews || d.context.clientReviews)
-    job.context = { about: d.context.about, reviews: d.context.reviews, clientReviews: d.context.clientReviews || null };
+  if (d.context.about || d.context.reviews || d.context.freelancerReviews)
+    job.context = { about: d.context.about, reviews: d.context.reviews, freelancerReviews: d.context.freelancerReviews || null };
   job.extras = { ...(card.extras || {}), ...d.extras };
   const hadReviews = Number(d.job.clientReviews ?? card.clientReviews) > 0;
   return { job, reviewsMissing: hadReviews && !d.reviews };

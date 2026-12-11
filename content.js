@@ -213,8 +213,8 @@
     const context = {
       about: P.aboutClient(own) || P.aboutClient(body),
       reviews: P.clientHistory(own) || P.clientHistory(body),
-      // 2.2.0: the client's own reviews of their freelancers, kept for romva's "Copy reviews".
-      clientReviews: P.clientOwnReviewsText(P.clientOwnReviews(own).length ? P.clientOwnReviews(own) : P.clientOwnReviews(body)),
+      // 2.3.1: the freelancers' reviews of the client, kept for romva's "Copy reviews".
+      freelancerReviews: P.freelancerReviewsText(P.freelancerReviews(own).length ? P.freelancerReviews(own) : P.freelancerReviews(body)),
     };
     // For betaU's filters only (never sent): qualifications, screening questions, attachments, featured.
     return { upworkId: v.id, panel: v.panel, dom: readDom(root, v.panel), text: visible, context, extras: P.extras(own) };

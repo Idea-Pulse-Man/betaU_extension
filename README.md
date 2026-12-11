@@ -120,8 +120,14 @@ betaU saves a job in this order:
 
 1. It reads the job by its rules (no AI): the job, the client's box ("About the client": payment, rating, place, jobs
    posted, hire rate, open jobs, spent, hires, average rate, hours, company size, member since) and all their reviews
-   (the freelancers' reviews of the client only: the "To freelancer:" part is left out, 1.5.1). The client's own reviews of
-   their freelancers (the "To freelancer:" parts) are sent apart as `context.clientReviews`, for romva's "Copy reviews" (2.2.0).
+   (the freelancers' reviews of the client only: the "To freelancer:" part is left out, 1.5.1). The freelancers' reviews of
+   the client are also sent apart, one per job with its dates, freelancer and rating, as `context.freelancerReviews`, for
+   romva's "Copy reviews" (2.3.1; 2.2.0–2.3.0 sent the client's own "To freelancer:" reviews there, the wrong way round).
+   It also sends Upwork's own id of the client's account (`clientUpworkId`, 2.3.0), so romva knows the client again.
+   A client romva knows from another job of theirs is never asked about again: `why: 'known'` (people found then) or
+   `'nobody'` (nobody found then: a watch skips the job when its page names nobody) — the job is saved at once and romva
+   fills in the client's saved name, company, city, people and contact. A watch's job skipped because the AI found
+   nothing is told to romva (`POST /api/upwork/quick-find/nobody`), so that client is not asked about again either.
 2. It asks romva what to ask your quick-find AI (`POST /api/upwork/quick-find/question`). The question has the title,
    description, the client's box and numbers, and their reviews, and asks for the poster's name, company, city and
    country, and the poster's and the company's CEO or founders with LinkedIn, email and phone.

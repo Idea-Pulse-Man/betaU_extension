@@ -590,6 +590,8 @@ async function saveWaiting(item, quickFind) {
   if (item.source === 'watch' && quickFind?.answer !== undefined && foundNothing(quickFind.answer, item.job)) {
     await log('info', `Skipped: ${aiName(quickFind.site)} found nothing about the client (only city/country at most) · ${item.job.title}`, { url: item.job.url });
     await track({ id: item.job.upworkId, state: 'skipped', note: `${aiName(quickFind.site)} found nothing about the client` });
+    // 2.3.0: romva notes the client, so their next job is not asked about again (an older romva: nothing happens).
+    await api('/api/upwork/quick-find/nobody', { method: 'POST', body: { job: forRomva(item.job), site: quickFind.site } }).catch(() => undefined);
     return;
   }
   // 1.8.7 (user, 2026-12-07): the AI did not answer (a timeout, no window, signed out) and the page
