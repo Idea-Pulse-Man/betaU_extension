@@ -57,7 +57,12 @@ test('the client; a new client only when asked for', () => {
   for (const f of [{ minRating: 4.8 }, { minReviews: 21 }, { minSpent: 5001 }, { minHires: 13 }, { minHireRate: 61 }]) assert.ok(!ok(f));
   const fresh = { clientRating: null, clientReviews: null, clientSpent: null, clientHires: null, clientHireRate: null };
   assert.ok(!ok({ minSpent: 1 }, fresh));
-  assert.ok(ok({ minSpent: 1, newClients: true }, fresh));
+  assert.ok(ok({ minSpent: 1, newClients: true }, { ...fresh, clientCity: 'Austin' }));
+  // Only the country known: hidden unless switched off; a card is never ruled out by it.
+  assert.ok(!ok({}, fresh));
+  assert.ok(ok({ knownClients: false }, fresh));
+  assert.ok(ok({}, fresh, { card: true }));
+  assert.ok(ok({}, { ...fresh, clientCompany: 'Acme' }));
   assert.ok(ok({ minHireRate: 50 }, { clientHireRate: null }));
   assert.ok(ok({ countries: 'usa, Canada' }));
   assert.ok(!ok({ countries: 'Canada' }));
