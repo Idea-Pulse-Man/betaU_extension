@@ -144,6 +144,14 @@ function tabLoaded(tabId, ms = 60_000) {
 /** Types the question in the tab's AI and waits for the whole answer (it comes back as a message). */
 async function askInTab(tabId, task) {
   await tabLoaded(tabId);
+  // 2.4.0: the page is marked as betaU's, so lib/ai-render-shim.js keeps it drawing while hidden.
+  await chrome.scripting.executeScript({
+    target: { tabId },
+    func: () => {
+      document.documentElement.setAttribute('data-betau-ask', '');
+      document.dispatchEvent(new Event('betau-render-pump'));
+    },
+  });
   await chrome.scripting.executeScript({ target: { tabId }, files: ['lib/ai-ask.js'] });
   await chrome.scripting.executeScript({ target: { tabId }, func: (t) => void window.__betaUAsk(t), args: [task] });
 }
@@ -634,17 +642,38 @@ async function flushStuck(why) {
   for (const item of gone) await saveWaiting(item, { site: item.ask.site, failed: why });
 }
 
-/** The AI's answer has the people list asked for (romva checks it fully). */
-function looksLikePeople(answer) {
+/** The answer's JSON object (from the first "{" to the last "}"), or null. */
+function answerObject(answer) {
   const text = String(answer || '');
   const start = text.indexOf('{');
   const end = text.lastIndexOf('}');
-  if (start < 0 || end <= start) return false;
+  if (start < 0 || end <= start) return null;
   try {
-    return Array.isArray(JSON.parse(text.slice(start, end + 1)).people);
+    const value = JSON.parse(text.slice(start, end + 1));
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
   } catch {
-    return /"people"\s*:\s*\[/.test(text);
+    return null;
   }
+}
+
+/**
+ * Gemini often answers `{ "answer_format": { …the answer… } }`, taking the name of the
+ * question's example for a wrapper (2026-12-14: most "not the JSON asked for" retries):
+ * the answer inside is the one asked for, so it is what goes on.
+ */
+function unwrapAnswer(answer) {
+  const value = answerObject(answer);
+  const inner = value?.answer_format;
+  if (!inner || typeof inner !== 'object' || Array.isArray(inner)) return answer;
+  const { answer_format: _wrapper, ...rest } = value;
+  return JSON.stringify({ ...rest, ...inner });
+}
+
+/** The AI's answer has the people list asked for (romva checks it fully). */
+function looksLikePeople(answer) {
+  const value = answerObject(answer);
+  if (value) return Array.isArray(value.people);
+  return /"people"\s*:\s*\[/.test(String(answer || ''));
 }
 
 /** The first waiting job: its AI (the lane's: its own, or the backup's) in a window that does not take the focus. */
@@ -670,7 +699,7 @@ async function startPreSave(item, lane = 'main') {
 async function finishPreSave(state, { answer, error, unavailable }) {
   if (answer !== undefined && !looksLikePeople(answer) && state.attempt < 2) {
     await log('ai', `${aiName(state.site)}: the answer was not the JSON asked for. Asking once more.`);
-    const next = { ...state, attempt: 2 };
+    const next = { ...state, attempt: 2, askedAt: Date.now(), nudged: 0 };
     await setAiState(next);
     await chrome.tabs.update(state.tabId, { url: aiChatUrl(state.site) });
     askInTab(state.tabId, askTask(next, state.item.ask.retry || state.item.ask.question)).catch((e) =>
@@ -695,6 +724,7 @@ async function finishPreSave(state, { answer, error, unavailable }) {
 async function finishAiTask({ taskId, answer, error, unavailable = false }) {
   const state = await aiStateWhere((s) => s.taskId === taskId);
   if (!state) return;
+  if (answer !== undefined && state.kind !== 'proposal') answer = unwrapAnswer(answer);
   if (state.local) return finishPreSave(state, { answer, error, unavailable });
   if (answer === undefined) {
     // Signed out, or a "verify you are human" check: the window stays open to sign in there,
@@ -710,6 +740,7 @@ async function finishAiTask({ taskId, answer, error, unavailable = false }) {
     const result = await api(`/api/upwork/ai-tasks/${taskId}/answer`, { method: 'POST', body: { answer } });
     if (result && result.again && result.question) {
       await log('ai', `${aiName(state.site)}: ${state.kind === 'proposal' ? 'the answer had no proposal text' : 'the answer was not the JSON asked for'}. Asking once more.`);
+      await setAiState({ ...state, askedAt: Date.now(), nudged: 0 });
       await chrome.tabs.update(state.tabId, { url: aiChatUrl(state.site, state.webSearch !== false) });
       askInTab(state.tabId, askTask(state, result.question)).catch((e) =>
         finishAiTask({ taskId, error: `Could not work in the ${aiName(state.site)} window: ${e.message}` }),
@@ -848,7 +879,9 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
         await endAiTask(state, null);
         await log('ai', `${aiName(state.site)}: the search was stopped on romva; its window is closed.`);
         ended = true;
+        continue;
       }
+      await nudgeWindow(state);
       continue;
     }
     await endLate(state);
@@ -865,9 +898,83 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
 async function endLate(state) {
   const now = await aiStateOf(state.site);
   if (!now || now.taskId !== state.taskId) return;
+  // 2.4.0: a whole answer already on the page (its end buttons never drawn) is taken, not lost.
+  if (now.tabId && now.kind !== 'proposal') {
+    const reply = unwrapAnswer(await lastReply(now.tabId));
+    if (now.kind === 'linkedin' ? looksLikePeople(reply) : Boolean(answerObject(reply))) {
+      await log('ai', `${aiName(now.site)} at ${limitOf(now) / 60_000} minutes${now.local ? ` (${now.item?.job?.title || 'a job'})` : ''}: its whole answer was on the page; taken.`);
+      await finishAiTask({ taskId: now.taskId, answer: reply });
+      return;
+    }
+  }
   const seen = now.tabId ? await windowSnapshot(now.tabId) : '';
   if (seen) await log('ai', `${aiName(now.site)} at ${limitOf(now) / 60_000} minutes${now.local ? ` (${now.item?.job?.title || 'a job'})` : ''}: ${seen}`);
   await endAiTask(now, `${aiName(now.site)} did not answer in ${limitOf(now) / 60_000} minutes.`);
+}
+
+/** The AI's last answer as the page shows it (a code block's JSON first), '' when none. */
+async function lastReply(tabId) {
+  try {
+    const [{ result } = {}] = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: () => {
+        const replies = document.querySelectorAll('model-response, [data-message-author-role="assistant"], [data-testid="assistant-message"], .font-claude-response, .ds-markdown');
+        const last = replies[replies.length - 1];
+        if (!last) return '';
+        const block = Array.from(last.querySelectorAll('pre')).map((p) => p.innerText || '').reverse().find((t) => t.includes('{') && t.includes('}'));
+        return block || last.innerText || '';
+      },
+    });
+    return String(result || '');
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Every minute while an AI is asked (2.4.0): the hidden page is pumped (lib/ai-render-shim.js),
+ * and a question still in its box a minute after it was typed (Gemini, 2026-12-14: "0 question(s)
+ * sent … the box still holds 9086 characters") is sent again, twice at most.
+ */
+async function nudgeWindow(state) {
+  if (!state.tabId) return;
+  const age = Date.now() - (state.askedAt || state.startedAt);
+  let did = null;
+  try {
+    const [{ result } = {}] = await chrome.scripting.executeScript({
+      target: { tabId: state.tabId },
+      args: [age >= 60_000 && (state.nudged || 0) < 2],
+      func: (mayResend) => {
+        document.dispatchEvent(new Event('betau-render-pump'));
+        if (!mayResend) return null;
+        const asked = document.querySelectorAll('user-query, [data-message-author-role="user"], [data-testid="user-message"]').length;
+        const box = document.querySelector('rich-textarea [contenteditable="true"], #prompt-textarea, div.ProseMirror[contenteditable="true"], [contenteditable="true"][role="textbox"], textarea');
+        const held = box ? String(box.value ?? box.innerText ?? '').trim().length : 0;
+        if (asked || held < 200) return null;
+        const send = Array.from(
+          document.querySelectorAll(
+            'button[data-testid="send-button"], #composer-submit-button, button[aria-label="Send message"], button[aria-label="Send Message"], button[aria-label="Send prompt"], button[aria-label="Send"], button[data-testid="chat-submit"]',
+          ),
+        ).find((b) => !b.disabled && b.getAttribute('aria-disabled') !== 'true');
+        if (send) {
+          send.click();
+          return `pressed Send (${held} characters were still in its box)`;
+        }
+        box.focus();
+        for (const type of ['keydown', 'keypress', 'keyup']) {
+          box.dispatchEvent(new KeyboardEvent(type, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+        }
+        return `pressed Enter (${held} characters were still in its box)`;
+      },
+    });
+    did = result || null;
+  } catch {
+    return;
+  }
+  if (!did) return;
+  const now = await aiStateOf(state.site);
+  if (now && now.taskId === state.taskId) await setAiState({ ...now, nudged: (now.nudged || 0) + 1 });
+  await log('ai', `${aiName(state.site)}: the question had not gone; ${did}.`);
 }
 
 /** One line on what the AI's window shows now. */
