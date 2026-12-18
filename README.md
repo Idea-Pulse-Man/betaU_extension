@@ -88,14 +88,20 @@ Two sources, merged in `lib/upwork-parse.js`:
 2. The page's visible text ("Proposals: 10 to 15", "$45.00 - $70.00 Hourly", "Payment method verified", ...) and a
    few page elements (title, description, skills, client country), read by `content.js`.
 
-Upwork does not show the client's name. It is taken from "Client's recent history": the first name most freelancers use
-in their reviews ("Allan is one of the best clients…"). What the client wrote ("To freelancer: …") is left out, so a
-freelancer's name is not taken. When no review names the client clearly, the name stays empty.
+**Who the client is is read on romva (2.6.0, PLAN.md section 3 B), not here.** Upwork does not show the client's
+name; romva's rules (no AI) read it from "Client's recent history" and the description, and the company from the
+description when Upwork's own data has none. betaU only sends what the page shows: Upwork's data, the description, the
+client's box, and the history as shown (`context.history`, with the "To freelancer:" parts; from the Upwork API refresh,
+`context.historyItems`: each review and its freelancer). It sends no name, and no company of its own reading.
 Before a job is saved, every review is opened first (`lib/reviews.js`): "View more" is pressed until no more come, for up
 to 20 seconds. Only buttons in "Client's recent history" are pressed. A watch does this only for jobs that match the filters.
-The company comes from Upwork's own data when it is there, else from the description when it says it outright
-("Company: Acme", "At Acme, we…"). The industry and company size ("Sales & Marketing", "Small company (2-9 people)") are read only
-from what "About the client" shows. All are plain text rules: reading and saving jobs uses no AI and sends nothing to one.
+The industry, company size, city and country ("Sales & Marketing", "Small company (2-9 people)") are read only from what
+"About the client" shows. Reading and saving jobs uses no AI and sends nothing to one.
+
+What needs who the client is is decided by romva too: "Hide clients known only by their country" (the switch stays on
+the dashboard; betaU sends it with the job), a client searched before with nobody found, and a watch's job whose quick
+find found nothing (or did not answer) and that names nobody. romva answers `skip` (before the save) or `skipped` (in
+the save's answer), and betaU logs it as a job that does not match.
 
 Upwork changes its pages from time to time. When the dashboard's last job says details were "Not found on the page",
 those are the parts to update in `lib/upwork-parse.js` (and `readDom` in `content.js`).
@@ -185,8 +191,9 @@ Since 1.5.2 the model and effort in the window are the ones set on romva's Upwor
 the quick find and for Find people / Find contact info (romva sends them as `choice` with each search). The light / deep
 choices above are only used with an older romva that sends none.
 
-Every call says betaU's version (`X-BetaU-Version`): romva's study log notes the jobs where an AI found the client's
-name, company or website in the job's own text and these rules missed it, so the next betaU can find them without AI.
+Every call says betaU's version (`X-BetaU-Version`). romva's study log notes the jobs where an AI found the client's
+name, company or website in the job's own text and romva's rules missed it; the rules are fixed on romva (one
+update.bat), with no new betaU.
 
 One search per AI at a time, 10 minutes at most; different AIs run side by side (1.6.1: a Gemini quick find does not wait for a ChatGPT Find people). When the AI is signed out, or wants a "verify you are human" check, the window
 stays open: sign in there and search again. Sign in to your AIs in this Chrome first.

@@ -375,51 +375,8 @@ async function tryOtherLane(item, lane, site) {
   return true;
 }
 
-/** Upwork's "Individual" (a personal account) and the like: no company (1.8.7). */
-const NOT_A_COMPANY =
-  /^(?:an? )?(?:individual(?: client)?|private(?: client| person| individual)?|personal|self[- ]employed|freelancer?|independent|confidential|undisclosed|not (?:specified|disclosed|given)|n\/?a|none|unknown|stealth(?: startup| mode)?)$/i;
-/** Upwork's company size, not a name: "Small company (2-9 people)", "Mid-sized company", "Large company" (1.8.8). */
-const COMPANY_SIZE =
-  /^(?:an? )?(?:(?:very )?(?:small|mid-?sized?|medium(?:-sized)?|large|big|tiny)(?: (?:company|business|team|firm|agency|organi[sz]ation))?|enterprise|startup|start-up|smb|sme)(?:\s*\(.*\))?$/i;
-const realCompany = (name) => {
-  const text = String((name && typeof name === 'object' ? name.value : name) ?? '').trim().replace(/[.!]+$/, '');
-  return text && !NOT_A_COMPANY.test(text) && !COMPANY_SIZE.test(text) ? text : '';
-};
-
-/** The job page names nobody: no name, no company ("Individual" is none); a city or country at most. */
-function pageKnowsNobody(job) {
-  return !job.clientName && !realCompany(job.clientCompany) && !(job.clientNames && job.clientNames.length);
-}
-
-/**
- * The quick find answered but found nothing about the client (1.6.6): no name,
- * no company, no website, no company LinkedIn/email/phone, nobody under
- * "people"; only a city or country at most, or no JSON at all. A name or
- * company betaU read on the page itself counts as found ("Individual" does not).
- */
-function foundNothing(answer, job) {
-  if (!pageKnowsNobody(job)) return false;
-  const text = String(answer || '');
-  const start = text.indexOf('{');
-  const end = text.lastIndexOf('}');
-  let a;
-  try {
-    a = JSON.parse(text.slice(start, end + 1));
-  } catch {
-    return true;
-  }
-  if (!a || typeof a !== 'object') return true;
-  const real = (v) => {
-    const s = String((v && typeof v === 'object' ? v.value : v) ?? '').trim();
-    return s !== '' && !/^(unknown|not (known|found|available)|n\/?a|none|null|-+|\?)$/i.test(s);
-  };
-  const company = a.company && typeof a.company === 'object' ? a.company : {};
-  // An AI's "Individual" under company.name is no company either.
-  const any = [a.client_name, a.poster_name, company.website, company.linkedin, company.email, company.phone].some(real) || Boolean(realCompany(company.name) && real(company.name));
-  const more = [company.more_emails, company.more_phones].some((list) => Array.isArray(list) && list.some(real));
-  const people = Array.isArray(a.people) && a.people.some((p) => p && typeof p === 'object' && real(p.name));
-  return !any && !more && !people;
-}
+// 2.6.0: whether a watch's job names nobody and its quick find found nothing is decided on romva
+// (client-read.ts, PLAN.md section 3 B): betaU sends the job with the answer, romva says if it was skipped.
 
 /*
  * The quick find with the user's API key (1.6.7): romva asks the AI before the
@@ -592,25 +549,12 @@ async function removeAiWaiting(kind, id) {
 
 /** The waiting job to romva, once, with what its AI said (`quickFind`; null: nothing, romva searches after the save); a toast in the tab it was saved from. */
 async function saveWaiting(item, quickFind) {
-  // A watch's job the quick find found nothing about is skipped: not sent to romva (it stays seen,
-  // so the watch does not open it again). Saved by hand, it is saved all the same; an AI that did
-  // not answer (signed out, a check, no window) is no finding: the job is saved, as before.
-  if (item.source === 'watch' && quickFind?.answer !== undefined && foundNothing(quickFind.answer, item.job)) {
-    await log('info', `Skipped: ${aiName(quickFind.site)} found nothing about the client (only city/country at most) · ${item.job.title}`, { url: item.job.url });
-    await track({ id: item.job.upworkId, state: 'skipped', note: `${aiName(quickFind.site)} found nothing about the client` });
-    // 2.3.0: romva notes the client, so their next job is not asked about again (an older romva: nothing happens).
-    await api('/api/upwork/quick-find/nobody', { method: 'POST', body: { job: forRomva(item.job), site: quickFind.site } }).catch(() => undefined);
-    return;
-  }
-  // 1.8.7 (user, 2026-12-07): the AI did not answer (a timeout, no window, signed out) and the page
-  // names nobody — "Individual" and a country, say — so there is nothing to go on: skipped too.
-  if (item.source === 'watch' && quickFind?.failed && pageKnowsNobody(item.job)) {
-    await log('info', `Skipped: ${aiName(quickFind.site)} did not answer, and the job names nobody (only city/country at most) · ${item.job.title}`, { url: item.job.url });
-    await track({ id: item.job.upworkId, state: 'skipped', note: `${aiName(quickFind.site)} did not answer and the job names nobody` });
-    return;
-  }
+  // 2.6.0: a watch's job the quick find found nothing about (or that did not answer) and that names nobody
+  // is not kept by romva, which says so (`skipped`, logged by sendJob) and notes the client itself; it stays
+  // seen, so the watch does not open it again. Saved by hand, it is saved all the same.
   try {
     const saved = await sendJob(item.job, item.source, quickFind);
+    if (saved.skipped) return;
     if (item.tabId) {
       const how = quickFind?.answer ? ` with ${aiName(quickFind.site)}'s find` : '';
       await toast(item.tabId, `${saved.created ? 'Saved to romva' : 'Updated on romva'}${how}: ${item.job.title}`);

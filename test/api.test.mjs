@@ -160,7 +160,9 @@ test('a jobâ€™s details: the job, the client, their history and the quick findâ€
   assert.equal(j.clientIndustry, 'Art & Design');
   assert.equal(j.clientCompanySize, '2 people');
   assert.deepEqual(j.screeningQuestions, ['Have you modeled lenses before?']);
-  assert.equal(j.clientName, 'Robert');
+  // 2.6.0: who the client is is read on romva, from each review and its freelancer.
+  assert.equal(j.clientName, undefined);
+  assert.ok(d.context.historyItems.some((h) => h.freelancer && h.review));
   assert.equal(d.extras.talent, 'independent');
   assert.equal(d.extras.jss, 90);
   assert.equal(d.extras.questions, 1);
@@ -286,10 +288,11 @@ test('a client history asked apart: learned by the ids it carries, made for the 
   const next = U.swapRefs(rec, used, U.refsOf(other));
   assert.match(next.body, /1777777777777777777/);
   assert.equal(U.swapRefs(rec, used, {}), null);
-  // Its reviews give the client's name.
+  // Its reviews go to romva, which reads the client's name from them (2.6.0).
   const d = U.withHistory(U.detailsFrom(AUTH_DETAILS), U.historyFrom(HISTORY));
   assert.equal(d.reviews, 2);
-  assert.equal(d.job.clientName, 'Dana');
+  assert.equal(d.job.clientName, undefined);
+  assert.ok(d.context.historyItems.some((h) => /Dana/.test(h.review)));
   assert.match(d.context.reviews, /To freelancer: Sam K\./);
 });
 

@@ -204,17 +204,14 @@
     visible.screeningQuestions = P.screeningQuestions(own);
     // The client's reviews can be drawn outside the job's own part of a full page.
     const body = v.panel ? '' : text(document.body);
-    if (!visible.clientName && !v.panel) {
-      const names = P.namesFromHistory(body);
-      visible.clientName = names[0] || null;
-      if (names.length) visible.clientNames = names;
-    }
-    // For the quick find's question only (never kept): the client's box and their reviews, as shown.
+    // The client's box and their reviews, as shown: for the quick find's question, "Copy reviews" and (2.6.0)
+    // romva's rules, which read who the client is from `history` (with the freelancers' parts).
     const context = {
       about: P.aboutClient(own) || P.aboutClient(body),
       reviews: P.clientHistory(own) || P.clientHistory(body),
       // 2.3.1: the freelancers' reviews of the client, kept for romva's "Copy reviews".
       freelancerReviews: P.freelancerReviewsText(P.freelancerReviews(own).length ? P.freelancerReviews(own) : P.freelancerReviews(body)),
+      history: P.rawHistory(own) || P.rawHistory(body),
     };
     // For betaU's filters only (never sent): qualifications, screening questions, attachments, featured.
     return { upworkId: v.id, panel: v.panel, dom: readDom(root, v.panel), text: visible, context, extras: P.extras(own) };

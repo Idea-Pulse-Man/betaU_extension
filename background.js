@@ -379,8 +379,8 @@ async function readJob(tabId, hint = null) {
   job.url = job.upworkId ? P.jobUrl(job.upworkId) : tab.url;
   // The client's box and reviews as shown: for the quick find's question, not kept by romva.
   const context = fromPage?.context;
-  if (context && (context.about || context.reviews || context.freelancerReviews))
-    job.context = { about: context.about || null, reviews: context.reviews || null, freelancerReviews: context.freelancerReviews || null };
+  if (context && (context.about || context.reviews || context.freelancerReviews || context.history))
+    job.context = { about: context.about || null, reviews: context.reviews || null, freelancerReviews: context.freelancerReviews || null, history: context.history || null };
   // For the filters only (1.6.0), never sent to romva: Upwork's own data where it has it, else what the page shows.
   const shown = Object.fromEntries(Object.entries(fromPage?.extras || {}).filter(([, v]) => v !== undefined));
   job.extras = stateForThis ? { ...shown, ...stateExtras } : shown;
@@ -439,7 +439,8 @@ async function saveJob(job, source, { tabId = null, hint = null } = {}) {
   if (problem) throw new Error(problem);
   // A watch skips a job that does not match before anything costly: no AI, nothing to romva.
   // Saved by hand, it is saved all the same (the user's choice, 1.6.0); the toast says why it does not match.
-  const unmatched = F.check(job, await currentFilter());
+  const filter = await currentFilter();
+  const unmatched = F.check(job, filter);
   const who = { id: job.upworkId, title: job.title, url: job.url, ...(source === 'page' ? { read: 'hand' } : {}) };
   if (unmatched && source === 'watch') {
     await track({ ...who, state: 'skipped', note: `read in full: ${unmatched}` });
@@ -447,13 +448,13 @@ async function saveJob(job, source, { tabId = null, hint = null } = {}) {
   }
   const mismatch = unmatched || null;
   if (tabId) job = await withAllReviews(tabId, job, hint);
-  const { ask, why, backup } = await quickFindAsk(job);
-  // 2.3.0: romva knows this client (Upwork's id of their account, or their key) from another job of theirs:
-  // no AI is asked again. Nobody was found then: a watch's job that names nobody is skipped, as 1.6.6 does.
-  // The watch logs it and marks it as it does a job that does not match (nothing goes to romva).
-  if (why === 'nobody' && source === 'watch' && pageKnowsNobody(job)) {
-    await track({ ...who, state: 'skipped', note: 'client searched before: nobody found' });
-    return { job, unmatched: 'this client was searched before (another job of theirs) and nobody was found' };
+  const { ask, why, backup, skip } = await quickFindAsk(job, source, filter.knownClients !== false);
+  // 2.6.0: romva decides what needs who the client is (PLAN.md section 3 B): a watch's job known only by
+  // its country (2.3.2), or whose client was searched before with nobody found (2.3.0). The watch logs it
+  // and marks it as it does a job that does not match (nothing goes to romva).
+  if (skip && source === 'watch') {
+    await track({ ...who, state: 'skipped', note: skip });
+    return { job, unmatched: skip };
   }
   if (why === 'known' || why === 'nobody') {
     await log('info', `Known client (another job of theirs): saved with what romva has, no AI asked · ${job.title}`, { url: job.url });
@@ -495,14 +496,17 @@ async function saveJob(job, source, { tabId = null, hint = null } = {}) {
  * user's API key, 1.6.7; anything else: save at once). 2.1.0: with `backup`, the
  * AI that takes the job while the quick find's own is busy (My profile → AI per
  * method → Quick find · backup): { site, via: 'window', choice } or { site, via: 'key' }.
+ * 2.6.0: asked before every save, the quick find on or off, with where the job comes from and the
+ * dashboard's "Hide clients known only by their country": `skip` says why a watch's job is not saved.
  */
-async function quickFindAsk(job) {
+async function quickFindAsk(job, source = 'page', knownClients = true) {
   try {
-    const result = await api('/api/upwork/quick-find/question', { method: 'POST', body: { job: forRomva(job) } });
+    const result = await api('/api/upwork/quick-find/question', { method: 'POST', body: { job: forRomva(job), source, knownClients } });
     const ask = result && result.ask;
     const b = result && result.backup;
     const backup = b && AI_NAMES[b.site] && (b.via === 'key' || (b.via === 'window' && b.site !== ask?.site)) ? b : null;
-    return ask && ask.site && ask.question ? { ask, why: null, backup } : { ask: null, why: (result && result.why) || null, backup: null };
+    const skip = (result && typeof result.skip === 'string' && result.skip) || null;
+    return ask && ask.site && ask.question ? { ask, why: null, backup, skip } : { ask: null, why: (result && result.why) || null, backup: null, skip };
   } catch {
     // An older romva, or unreachable for a moment: saved as before.
     return { ask: null, why: null };
@@ -514,6 +518,14 @@ async function sendJob(job, source, quickFind = null) {
   const { found, total, missing } = P.coverage(job);
   const result = await api('/api/upwork/jobs', { method: 'POST', body: { jobs: [{ ...forRomva(job), source, ...(quickFind ? { quickFind } : {}) }] } });
   await markSeen([job.upworkId]);
+  // 2.6.0: romva did not keep a watch's job its quick find found nothing about (or that did not answer) and
+  // that names nobody; it noted the client itself (PLAN.md section 3 B).
+  const skipped = (result?.skipped || []).find((s) => s && s.upworkId === job.upworkId);
+  if (skipped) {
+    await log('info', `Skipped: ${skipped.why} (only city/country at most) · ${job.title}`, { url: job.url });
+    await track({ id: job.upworkId, title: job.title, url: job.url, state: 'skipped', note: skipped.why });
+    return { job, skipped: skipped.why, created: false };
+  }
   const created = result?.created > 0;
   if (created) await countSaved();
   await local.set({ lastJob: { at: Date.now(), title: job.title, upworkId: job.upworkId, found, total, missing } });
