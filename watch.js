@@ -1179,6 +1179,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           return {
             user: auth?.user || null,
             token: auth ? { label: auth.label, expiresAt: auth.expiresAt } : null,
+            // 2.7.0: a newer betaU on romva, or null.
+            newerBetaU: auth ? await newerBetaU() : null,
             authError: stored.authError,
             settings: s,
             filters: F.summary(stored.filter),

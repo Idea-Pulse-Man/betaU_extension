@@ -215,6 +215,12 @@ async function render() {
   $('level').textContent = `Token${label ? ` “${label}”` : ''} until ${new Date(expiresAt).toLocaleDateString()}`;
   $('level').classList.toggle('error', daysLeft <= 7);
   $('open-romva').href = `${status.settings.server}/upwork/jobs`;
+  // 2.7.0 (PLAN.md section 3 C): a newer betaU on romva, downloaded from the Upwork Dashboard.
+  $('newer').hidden = !status.newerBetaU;
+  if (status.newerBetaU) {
+    $('newer').textContent = `betaU ${status.newerBetaU} is on romva: Download`;
+    $('newer').href = `${status.settings.server}/upwork`;
+  }
 
   drawWatches(status.watches || []);
   await drawPages(status.watches || []);

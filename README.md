@@ -23,6 +23,19 @@ out, stops watching and says why. **Sign out** only forgets the token in this Ch
 The romva address is `https://romva.space`. To use a local server, open **Server** on the sign-in form (for example
 `http://localhost:4000`).
 
+### betaU from romva (2.7.0, PLAN.md section 3 C)
+
+- **Making a release:** `node tools/build.mjs` writes `dist/betaU-<version>.zip`: only the extension's own files (the
+  manifest, scripts, pages, styles, icons), the scripts without comments or spacing (esbuild, every name kept). Upload
+  it on romva: **Upwork → Tokens → betaU → Upload a new betaU (.zip)**. romva keeps only those files even from a zip of
+  the whole folder (no .git, tests or notes).
+- **Getting it:** each Upwork user downloads the newest on the **Upwork Dashboard** (**Download betaU**), as their own
+  copy: `romva-copy.json` carries its id, and betaU sends it with every call (`X-BetaU-Copy`). The Tokens page says
+  when a token is used with another user's copy.
+- **New version:** romva's token answer says the newest betaU on romva (asked again every 30 minutes); when it is
+  newer, the dashboard shows **betaU X is on romva: Download** (to the Upwork Dashboard). Unzip it over the old
+  folder and press **Reload** in `chrome://extensions`.
+
 ## Use
 
 | What | How |

@@ -203,14 +203,52 @@ async function signedIn() {
   return auth?.token ? auth : null;
 }
 
+/** 2.7.0 (PLAN.md section 3 C): a copy downloaded from romva carries its id (romva-copy.json); null: none. */
+let copyId;
+async function copyOf() {
+  if (copyId !== undefined) return copyId;
+  try {
+    const res = await fetch(chrome.runtime.getURL('romva-copy.json'));
+    copyId = res.ok ? String((await res.json())?.copy || '') || null : null;
+  } catch {
+    copyId = null;
+  }
+  return copyId;
+}
+
+/** "2.7.1" is newer than "2.7.0". */
+function newerVersion(a, b) {
+  const x = String(a).split('.').map(Number);
+  const y = String(b).split('.').map(Number);
+  for (let i = 0; i < Math.max(x.length, y.length); i += 1) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
+  return false;
+}
+
+/**
+ * 2.7.0: the newest betaU on romva when it is newer than this one (the dashboard says "betaU X is on
+ * romva"), else null. Asked again every 30 minutes at most, in the background.
+ */
+async function newerBetaU() {
+  const { latestBetaU = null, latestCheckedAt = 0 } = await local.get({ latestBetaU: null, latestCheckedAt: 0 });
+  if (Date.now() - latestCheckedAt > 30 * 60_000 && (await signedIn())) {
+    await local.set({ latestCheckedAt: Date.now() });
+    void api('/api/upwork/token')
+      .then((info) => local.set({ latestBetaU: info?.latestBetaU || null }))
+      .catch(() => undefined);
+  }
+  return latestBetaU && newerVersion(latestBetaU, chrome.runtime.getManifest().version) ? latestBetaU : null;
+}
+
 async function request(server, token, path, { method = 'GET', body } = {}) {
+  const copy = await copyOf();
   const res = await fetch(`${server}${path}`, {
     method,
     credentials: 'omit',
-    // The version: romva's study log compares betaU's rules with what an AI found.
+    // The version: romva's study log notes which betaU sent a job. The copy (2.7.0): whose download this is.
     headers: {
       Authorization: `Bearer ${token}`,
       'X-BetaU-Version': chrome.runtime.getManifest().version,
+      ...(copy ? { 'X-BetaU-Copy': copy } : {}),
       ...(body ? { 'Content-Type': 'application/json' } : {}),
     },
     body: body ? JSON.stringify(body) : undefined,
@@ -254,7 +292,14 @@ async function signIn({ token, server }) {
     throw error;
   }
   if (!info?.user) throw new Error(`${base} did not answer as romva does. Check the address under Server.`);
-  await local.set({ server: base, authError: null, auth: { token, user: info.user, label: info.label, expiresAt: info.expiresAt } });
+  await local.set({
+    server: base,
+    authError: null,
+    auth: { token, user: info.user, label: info.label, expiresAt: info.expiresAt },
+    // 2.7.0: the newest betaU on romva (an older romva says none).
+    latestBetaU: info.latestBetaU || null,
+    latestCheckedAt: Date.now(),
+  });
   await log('info', `Signed in as ${info.user.email}.`);
   const known = await syncSeenFromServer();
   if (known) await log('info', `${known} job${known === 1 ? '' : 's'} already on romva will be skipped.`);
