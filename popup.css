@@ -192,6 +192,7 @@ body.dashboard { padding: 0 1.5vw 32px; }
 .pill-warn { background: color-mix(in srgb, var(--warn) 20%, transparent); color: var(--warn); }
 .pill-bad, .badge-problem { background: color-mix(in srgb, var(--error) 18%, transparent); color: var(--error); }
 .pill-ai, .badge-ai { background: color-mix(in srgb, #a371f7 20%, transparent); color: #a371f7; }
+.badge-mail { background: color-mix(in srgb, #2f81f7 20%, transparent); color: #2f81f7; }
 .pill-quiet, .badge-skipped, .badge-info { background: var(--card); color: var(--muted); border: 1px solid var(--border); line-height: 16px; }
 
 /* Jobs: one row per job */

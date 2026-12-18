@@ -3,7 +3,9 @@
  * and whose it is, and passes on a search the user started there — only its id:
  * betaU reads the question from romva itself, with its own token (ai.js). The
  * page cannot make betaU ask anything else. It also opens an Upwork job's page
- * in a tab behind romva's (romva keeps the focus). Nothing else happens here.
+ * in a tab behind romva's (romva keeps the focus), and (2.5.0) passes on an
+ * email the user's Apply asked betaU to send from the browser's mail: again only
+ * its id; betaU reads the email from romva with its token. Nothing else happens here.
  */
 (function () {
   'use strict';
@@ -36,6 +38,8 @@
       send({ type: 'betaU:ai-task', taskId: event.data.taskId, auto: event.data.auto === true }, answer);
     } else if (type === 'betaU-open-tab' && UPWORK_URL.test(String(event.data.url || ''))) {
       send({ type: 'betaU:open-tab', url: String(event.data.url) }, answer);
+    } else if (type === 'betaU-mail-task' && TASK_ID.test(String(event.data.taskId || ''))) {
+      send({ type: 'betaU:mail-task', taskId: event.data.taskId }, answer);
     }
   });
 })();

@@ -338,6 +338,32 @@ The dashboard's right column has two tabs:
 The tab and filters you pick are remembered. The lists are redrawn only when something changes, so an open row and
 the scroll stay where they are.
 
+## Proposal emails from the mail signed in in this Chrome (2.5.0)
+
+On romva (My profile → Mail, or the ▾ beside **Apply** on a job's Proposal tab) a mailbox can be **Mail signed in in
+this browser**: Gmail, Outlook.com or Outlook for work or school, with no password. **Apply** with it (or its **Test**):
+
+1. romva makes the email (the final letter in the job's HTML style, the title as the subject, the US cold-email
+   footer) and the page gives betaU only its id (`romva-bridge.js`).
+2. betaU takes it from romva with its token (`GET /api/upwork/mail-tasks/:id`): once only, so a click never sends
+   twice (`mail.js`).
+3. It opens the compose page in a window (`lib/mail-compose.js`): Gmail as that account (`authuser`), or Outlook's
+   compose link, with To and Subject in the address.
+4. In the page (`lib/mail-send.js`): Gmail must be signed in as the mailbox's address (the page title says which); the
+   letter goes in as HTML (a paste, else inserted HTML, else written in; never twice); Send is pressed; betaU waits
+   until the page shows it went (Gmail's "Message sent", or the compose page closing) and while "Undo" can still take it
+   back.
+5. It tells romva (`POST …/sent`: the job is marked Applied there; or `…/failed` with the reason) and closes the window.
+
+Signed out (a sign-in page instead of the mailbox) or signed in as another account: nothing is sent, the window stays
+in front to sign in there, and romva says why. Send pressed but not seen going out: the window stays, and the reason
+says to look in the Sent folder before sending again. One email at a time, 4 minutes at most. The log's **Mail** chip
+shows each step.
+
+The email goes out under the account's own name (not the bidder's), with no List-Unsubscribe header; the footer's
+"no more emails" line is in every email. Gmail and Outlook may change some of the HTML's look. Tested on stand-in pages
+only (`node test/mail-send-page.mjs`), not yet on live Gmail or Outlook.
+
 ## The watch and Telegram
 
 While a page is watched, betaU tells romva every minute (`POST /api/upwork/watch`), and once when it stops. A stop you
@@ -348,6 +374,8 @@ did not ask for (the watched tab closed, signed out of Upwork), or no word for 1
 
 ```bash
 node --test test/*.test.mjs
+node test/hidden-ai-window.mjs    # 2.4.0, needs Chrome + puppeteer-core
+node test/mail-send-page.mjs      # 2.5.0, needs Chrome + puppeteer-core
 ```
 
 ## Files
@@ -363,7 +391,8 @@ node --test test/*.test.mjs
 | `lib/filter.js` | The filter options, checking a job against them, and the Upwork search link |
 | `lib/reviews.js` | Opens every review of the client ("View more") before a job is read |
 | `ai.js` | An AI asked in a new window, for a search started on romva |
-| `romva-bridge.js` | On romva.space: says betaU is here and whose it is, passes a search's id on |
+| `romva-bridge.js` | On romva.space: says betaU is here and whose it is, passes a search's id (and an email's id) on |
+| `mail.js`, `lib/mail-compose.js`, `lib/mail-send.js` | 2.5.0: a proposal email sent from the Gmail or Outlook signed in in this Chrome |
 | `lib/ai-ask.js`, `tools/sync-ai-ask.mjs` | Typing into an AI and reading its answer: altv's copy, made by the script |
 | `filter-panel.js` | The dashboard's filter sidebar |
 | `popup.html`, `popup.js`, `popup.css` | The dashboard, a full tab (the betaU icon opens it, or brings the open one to the front) |
@@ -377,5 +406,6 @@ romva's: romva keeps the focus. Only `https://www.upwork.com/` pages. Without be
 ## romva API used
 
 `GET /api/upwork/token`, `GET /api/upwork/jobs/ids`, `POST /api/upwork/jobs`, `GET /api/upwork/ai-tasks/next`, `GET /api/upwork/ai-tasks/:id`,
-`POST /api/upwork/ai-tasks/:id/answer`, `POST /api/upwork/ai-tasks/:id/failed` and `POST /api/upwork/watch`, each with
+`POST /api/upwork/ai-tasks/:id/answer`, `POST /api/upwork/ai-tasks/:id/failed`, `GET /api/upwork/mail-tasks/:id`,
+`POST /api/upwork/mail-tasks/:id/sent`, `POST /api/upwork/mail-tasks/:id/failed` (2.5.0) and `POST /api/upwork/watch`, each with
 `Authorization: Bearer rmu_…`. The token opens nothing else. See the backend README, section 6.13.

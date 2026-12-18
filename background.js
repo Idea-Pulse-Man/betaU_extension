@@ -32,6 +32,8 @@
  * - ai.js: an AI asked in a new window: the quick find of a job betaU read,
  *   before it is saved (saveTab), and a search the user started on romva.
  *   Reading jobs uses no AI.
+ * - mail.js (2.5.0): a proposal email romva's Apply asked for, sent from Gmail
+ *   or Outlook signed in in this Chrome.
  */
 importScripts('lib/upwork-parse.js', 'lib/filter.js');
 const P = self.BetaUParse;
@@ -609,3 +611,5 @@ chrome.runtime.onInstalled.addListener(async () => {
 
 // An AI asked in a new window, for a search the user started on romva (it uses the helpers above).
 importScripts('ai.js');
+// 2.5.0: a proposal email sent from the mail signed in in this Chrome (romva's Apply; it uses ai.js's tabLoaded).
+importScripts('mail.js');

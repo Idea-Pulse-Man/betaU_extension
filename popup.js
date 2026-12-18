@@ -459,15 +459,18 @@ function logKind(entry) {
   if (/^Skipped/i.test(entry.text)) return 'skipped';
   if (/^Upwork API/i.test(entry.text)) return 'api';
   if (entry.kind === 'ai') return 'ai';
+  // 2.5.0: proposal emails sent from the browser's mail.
+  if (entry.kind === 'mail') return 'mail';
   return 'info';
 }
-const LOG_BADGE = { problem: 'Problem', saved: 'Saved', skipped: 'Skipped', api: 'API', ai: 'AI', info: 'Info' };
+const LOG_BADGE = { problem: 'Problem', saved: 'Saved', skipped: 'Skipped', api: 'API', ai: 'AI', mail: 'Mail', info: 'Info' };
 const LOG_SHOWS = [
   ['all', 'All', () => true],
   ['problem', 'Problems', (k) => k === 'problem'],
   ['saved', 'Saved', (k) => k === 'saved'],
   ['skipped', 'Skipped', (k) => k === 'skipped'],
   ['ai', 'AI', (k) => k === 'ai'],
+  ['mail', 'Mail', (k) => k === 'mail'],
   ['api', 'Upwork API', (k) => k === 'api'],
 ];
 
