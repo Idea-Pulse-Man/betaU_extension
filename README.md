@@ -264,7 +264,7 @@ Upwork's preview panel and its close button were matched from the user's screens
 Upwork's search page asks Upwork's API itself: `POST https://www.upwork.com/api/graphql/v1?alias=userJobSearch`,
 signed in as you (your cookies, and the headers the page sends). A job's preview or page makes another request for the
 job's details. A page watched from the dashboard's **Watch by Upwork API** panel (next to *Pick a page to watch*;
-press **Watch by API** next to an open search page) is not refreshed: betaU sends those same requests again from that
+press **Watch by API**: it opens the saved search page in a new tab, 2.8.0; the page is kept in the box above the button and can be changed) is not refreshed: betaU sends those same requests again from that
 tab, in the page's own world, instead of reloading the page and clicking each job. Its card says **Upwork API** and its
 rules are only *Check for new jobs every …* and *Read the next job every …*; *Rules for new API watches* holds what a
 new one starts with (default 5 min and 30 s). A page watch (Watch, the romva button, Alt+W) refreshes by *Whole page*

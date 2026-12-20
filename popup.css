@@ -328,3 +328,8 @@ a.log-body:hover .log-text { text-decoration: underline; }
 .api-test { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; display: grid; gap: 6px; }
 .api-test-line.ok b { color: var(--ok, #1f9d55); }
 .api-test-line.bad b { color: var(--warn); }
+
+/* 2.8.0: the page "Watch by API" opens */
+.api-url { margin: 8px 0; font-size: 12px; }
+.api-url input { font-family: ui-monospace, Consolas, monospace; font-size: 11px; }
+#api-url-say.bad { color: var(--error); }

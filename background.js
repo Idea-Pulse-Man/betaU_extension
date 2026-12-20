@@ -68,8 +68,25 @@ const session = {
 /** 2.0.0: the rules a new "Watch by Upwork API" starts with (its own panel, apart from page watches). */
 const API_DEFAULTS = { apiReloadMinutes: 5, apiOpenGapSeconds: 30 };
 
+/**
+ * 2.8.0: the search page "Watch by API" opens in a new tab and watches (the user can change it on
+ * the dashboard). The default is the user's own Web/Dev search, newest first.
+ */
+const API_WATCH_URL = 'https://www.upwork.com/nx/search/jobs?amount=500-999,1000-4999,5000-&category2_uid=531770282580668419,531770282580668418&hourly_rate=15-&jobs_feed=all-jobs&nav_dir=pop&per_page=50&sort=recency&subcategory2_uid=531770282593251329,1356688560628174848,531770282601639948&t=0,1';
+
+/** An Upwork search page's address (Search for jobs), or '' for anything else. */
+function apiWatchUrlOf(value) {
+  const text = String(value || '').trim();
+  if (!/^https:\/\/www\.upwork\.com\/(?:nx\/search\/jobs|ab\/jobs\/search|nx\/jobs\/search|search\/jobs)/.test(text)) return '';
+  try {
+    return new URL(text).href;
+  } catch {
+    return '';
+  }
+}
+
 async function settings() {
-  const s = await local.get({ ...DEFAULTS, apiReloadMinutes: null, apiOpenGapSeconds: null });
+  const s = await local.get({ ...DEFAULTS, apiReloadMinutes: null, apiOpenGapSeconds: null, apiWatchUrl: null });
   // Before 2.0.0 "Upwork API" was a refresh method of a page's rules: its minutes become the API watch's own.
   if (s.refreshMethod === 'api') {
     const moved = {
@@ -93,6 +110,9 @@ async function settings() {
     // 2.0.0: a new "Watch by Upwork API": check every … min, the next job every … s.
     apiReloadMinutes: Math.min(240, Math.max(2, Math.round(Number(s.apiReloadMinutes)) || API_DEFAULTS.apiReloadMinutes)),
     apiOpenGapSeconds: Math.min(600, Math.max(OPEN_GAP_MS / 1000, Math.round(Number(s.apiOpenGapSeconds)) || API_DEFAULTS.apiOpenGapSeconds)),
+    // 2.8.0: the page "Watch by API" opens and watches.
+    apiWatchUrl: apiWatchUrlOf(s.apiWatchUrl) || API_WATCH_URL,
+    apiWatchUrlDefault: API_WATCH_URL,
   };
 }
 

@@ -151,6 +151,41 @@ async function startWatch(tabId, mode = 'page') {
   return { already: false };
 }
 
+/**
+ * 2.8.0 "Watch by API": opens the saved search page (or `url`) in a new tab, waits for it to load
+ * (the page's own search lets betaU note its sign-in), then watches it by Upwork API.
+ */
+async function watchApiPage(url) {
+  const target = apiWatchUrlOf(url) || (await settings()).apiWatchUrl;
+  if (!(await signedIn())) throw new Error('Sign in first.');
+  if (Object.keys(await allWatches()).length >= MAX_WATCHES) throw new Error(`Up to ${MAX_WATCHES} pages at once: stop one on the dashboard first.`);
+  const tab = await chrome.tabs.create({ url: target, active: true });
+  await tabLoaded(tab.id, 60_000);
+  // The page sends its own search just after it loads.
+  await sleep(3000);
+  const now = await chrome.tabs.get(tab.id).catch(() => null);
+  if (!now) throw new Error('The new Upwork tab was closed.');
+  if (UPWORK_SIGN_IN.test(now.url || '')) throw new Error('Upwork asked to sign in: sign in to Upwork in that tab, then press Watch by API again.');
+  return startWatch(tab.id, 'api');
+}
+
+/** Waits until a tab has loaded (or `ms` passed). */
+function tabLoaded(tabId, ms) {
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+      resolve();
+    };
+    const onUpdated = (id, change) => {
+      if (id === tabId && change.status === 'complete') done();
+    };
+    const timer = setTimeout(done, ms);
+    chrome.tabs.onUpdated.addListener(onUpdated);
+    chrome.tabs.get(tabId).then((t) => t.status === 'complete' && done(), done);
+  });
+}
+
 /** Stops the user asked for, or that are not a stop at all: no alert. */
 const QUIET_STOPS = ['stopped from the dashboard', 'stopped on the page', 'signed out'];
 
@@ -1153,6 +1188,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return reply(getWatch(fromTab).then((w) => ({ watching: Boolean(w) })));
     case 'betaU:watch-start':
       return reply(startWatch(Number(message.tabId), message.mode === 'api' ? 'api' : 'page').then((r) => ({ ok: true, ...r })));
+    // 2.8.0: "Watch by API" opens the saved search page in a new tab and watches it.
+    case 'betaU:watch-api-url':
+      return reply(watchApiPage(message.url).then((r) => ({ ok: true, ...r })));
     case 'betaU:watch-stop':
       return reply((message.tabId ? stopOneWatch(Number(message.tabId), 'stopped from the dashboard') : stopWatch('stopped from the dashboard')).then(() => ({ ok: true })));
     case 'betaU:watch-rules':

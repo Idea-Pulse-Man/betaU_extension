@@ -298,7 +298,7 @@ function apiLine(a) {
 
 /**
  * The Upwork search and Find Work tabs open in Chrome that are not watched: Watch next to each in
- * "Pick a page to watch", Watch by API next to each in "Watch by Upwork API" (2.0.0).
+ * "Pick a page to watch", 2.8.0: "Watch by Upwork API" opens its saved page in a new tab instead.
  */
 async function drawPages(watches) {
   const watched = new Set(watches.map((w) => w.tabId));
@@ -306,8 +306,41 @@ async function drawPages(watches) {
     .filter((t) => t.id && LIST_PAGE.test(t.url || '') && !JOB_ID.test(t.url || '') && !watched.has(t.id))
     .sort((a, b) => (b.lastAccessed ?? 0) - (a.lastAccessed ?? 0));
   drawPageList($('pages'), tabs, watches, 'page');
-  // 2.0.6: betaU's own search takes a search page's settings: not the Find Work feed.
-  drawPageList($('api-pages'), tabs.filter((t) => /\/search\/jobs|\/jobs\/search/.test(t.url || '')), watches, 'api');
+  drawApiUrl(watches);
+}
+
+/** An Upwork search page's address (Search for jobs), as betaU's worker takes it. */
+const API_URL = /^https:\/\/www\.upwork\.com\/(?:nx\/search\/jobs|ab\/jobs\/search|nx\/jobs\/search|search\/jobs)/;
+
+/** 2.8.0: the saved page "Watch by API" opens in a new tab (left alone while the box is being typed in). */
+function drawApiUrl(watches) {
+  const s = status.settings || {};
+  const box = $('api-url');
+  if (document.activeElement !== box) box.value = s.apiWatchUrl || '';
+  $('api-url-reset').hidden = !s.apiWatchUrlDefault || s.apiWatchUrl === s.apiWatchUrlDefault;
+  const full = watches.length >= status.maxWatches;
+  const btn = $('api-watch-btn');
+  if (btn.textContent !== 'Opening…') btn.disabled = full;
+  btn.title = full ? `Up to ${status.maxWatches} pages at once` : 'Open this page in a new tab and watch it by Upwork API';
+}
+
+/** Saves the box's address; false (and says why) when it is not an Upwork search page. */
+async function saveApiUrl() {
+  const box = $('api-url');
+  const url = box.value.trim();
+  const say = $('api-url-say');
+  if (!API_URL.test(url)) {
+    say.textContent = 'Paste an Upwork search page (https://www.upwork.com/nx/search/jobs?…).';
+    say.classList.add('bad');
+    return false;
+  }
+  say.classList.remove('bad');
+  if (url !== status.settings?.apiWatchUrl) {
+    await send({ type: 'betaU:settings', settings: { apiWatchUrl: url } });
+    say.textContent = 'Saved.';
+    await render();
+  }
+  return true;
 }
 
 function drawPageList(list, tabs, watches, mode) {
@@ -707,6 +740,26 @@ $('api-test-btn').addEventListener('click', async () => {
   } finally {
     btn.disabled = false;
     btn.textContent = 'Test Upwork API';
+  }
+});
+
+$('api-url').addEventListener('change', () => void saveApiUrl());
+$('api-url-reset').addEventListener('click', async () => {
+  await send({ type: 'betaU:settings', settings: { apiWatchUrl: null } });
+  $('api-url-say').textContent = '';
+  await render();
+});
+$('api-watch-btn').addEventListener('click', async () => {
+  if (!(await saveApiUrl())) return;
+  const btn = $('api-watch-btn');
+  btn.disabled = true;
+  btn.textContent = 'Opening…';
+  try {
+    const result = await send({ type: 'betaU:watch-api-url', url: $('api-url').value.trim() });
+    if (result?.ok === false) alert(result.error);
+  } finally {
+    btn.textContent = 'Watch by API';
+    await render();
   }
 });
 
