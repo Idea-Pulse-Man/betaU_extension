@@ -39,7 +39,7 @@ importScripts('lib/upwork-parse.js', 'lib/filter.js');
 const P = self.BetaUParse;
 const F = self.BetaUFilter;
 
-const DEFAULTS = { server: 'https://romva.space', maxTabs: 1, reloadMinutes: 10, openGapSeconds: 4, refreshMethod: 'page', openIn: 'preview' };
+const DEFAULTS = { server: 'https://romva.space', maxTabs: 1, reloadMinutes: 10, openGapSeconds: 4, refreshMethod: 'page', openIn: 'preview', keepWatching: true };
 /** Every minute while a page is watched: each page's queue goes on, and romva hears the watch is alive. */
 const PUMP_ALARM = 'betaU-pump';
 const JOB_TAB_TIMEOUT_MS = 90_000;
@@ -113,6 +113,8 @@ async function settings() {
     // 2.8.0: the page "Watch by API" opens and watches.
     apiWatchUrl: apiWatchUrlOf(s.apiWatchUrl) || API_WATCH_URL,
     apiWatchUrlDefault: API_WATCH_URL,
+    // 2.9.0: an API watch is brought back until Stop is pressed (keep.js).
+    keepWatching: s.keepWatching !== false,
   };
 }
 
@@ -635,6 +637,8 @@ async function saveFromUser(tabId) {
 importScripts('watch.js');
 // Upwork's own API from the watched tab (1.9.0): the refresh method "Upwork API".
 importScripts('gql.js');
+// 2.9.0: "Keep watching": an API watch is brought back until Stop is pressed (it uses watch.js and gql.js).
+importScripts('keep.js');
 
 /**
  * The toolbar icon opens betaU's dashboard as a full tab (1.5.3; it was a side

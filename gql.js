@@ -242,7 +242,9 @@ function noteAuth(alias, auth, tenant) {
   authLock = authLock
     .then(async () => {
       const { gqlAuth = {} } = await session.get({ gqlAuth: {} });
-      gqlAuth[alias] = { auth, tenant: tenant || null, at: Date.now() };
+      // 2.9.0: since = when this sign-in was first seen (on any request), to learn how long one lasts.
+      const same = Object.values(gqlAuth).find((x) => x && x.auth === auth);
+      gqlAuth[alias] = { auth, tenant: tenant || null, at: Date.now(), since: same ? same.since || same.at : Date.now() };
       const keys = Object.keys(gqlAuth).sort((a, b) => gqlAuth[b].at - gqlAuth[a].at);
       for (const key of keys.slice(AUTH_MAX)) delete gqlAuth[key];
       await session.set({ gqlAuth });
@@ -261,6 +263,60 @@ chrome.webRequest.onBeforeSendHeaders.addListener(
   { urls: ['https://www.upwork.com/api/graphql/*'] },
   ['requestHeaders', 'extraHeaders'],
 );
+
+/**
+ * 2.9.0: Upwork refused the sign-in that worked last (401): how long it lasted is noted (local
+ * `signInLife`, the last 8, in ms; no token), and it is dropped so the page's next one is used.
+ */
+const SIGN_IN_LIFE_MAX = 8;
+async function noteExpired() {
+  const alias = (String((await lastSignIn()) || '').match(/^the page’s own (.+) sign-in$/) || [])[1];
+  if (!alias) return;
+  const run = authLock.then(async () => {
+    const { gqlAuth = {} } = await session.get({ gqlAuth: {} });
+    const rec = gqlAuth[alias];
+    if (!rec) return;
+    for (const key of Object.keys(gqlAuth)) if (gqlAuth[key].auth === rec.auth) delete gqlAuth[key];
+    await session.set({ gqlAuth, apiUsed: null });
+    const lasted = Date.now() - (rec.since || rec.at);
+    if (lasted < 2 * 60_000) return;
+    const { signInLife = [] } = await local.get({ signInLife: [] });
+    await local.set({ signInLife: [...signInLife, lasted].slice(-SIGN_IN_LIFE_MAX) });
+  });
+  authLock = run.catch(() => undefined);
+  return run.catch(() => undefined);
+}
+
+/** A sign-in's end from the token itself, when it is a JWT with `exp` (ms), or null. */
+function jwtExp(auth) {
+  try {
+    const part = String(auth || '').replace(/^bearer\s+/i, '').split('.');
+    if (part.length !== 3) return null;
+    const b64 = part[1].replace(/-/g, '+').replace(/_/g, '/');
+    const json = JSON.parse(atob(b64.padEnd(Math.ceil(b64.length / 4) * 4, '=')));
+    return Number(json.exp) > 0 ? json.exp * 1000 : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 2.9.0, for the dashboard and the early renewal: the newest sign-in the page sent, how old it is
+ * and when it is expected to end: { noted, since?, expiresAt?, by: 'token' | 'learned' | null,
+ * life (ms, the shortest half of the ones learned), samples }.
+ */
+async function signInInfo() {
+  const { gqlAuth = {} } = await session.get({ gqlAuth: {} });
+  const { signInLife = [] } = await local.get({ signInLife: [] });
+  const sorted = [...signInLife].sort((a, b) => a - b);
+  const life = sorted.length ? sorted[Math.floor((sorted.length - 1) / 2)] : null;
+  const entries = Object.values(gqlAuth).filter((x) => x && x.auth);
+  if (!entries.length) return { noted: false, life, samples: sorted.length, by: null };
+  const newest = entries.reduce((a, b) => ((b.since || b.at) > (a.since || a.at) ? b : a));
+  const since = newest.since || newest.at;
+  const exp = jwtExp(newest.auth);
+  return { noted: true, since, expiresAt: exp || (life ? since + life : null), by: exp ? 'token' : life ? 'learned' : null, life, samples: sorted.length };
+}
 
 /** The page's own sign-ins, the ones its `aliases` requests used first: [{ label, auth, tenant }]. */
 async function pageSignIns(aliases) {

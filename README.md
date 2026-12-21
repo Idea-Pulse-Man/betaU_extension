@@ -306,6 +306,31 @@ your messages or profile), to
 check betaU's reading of Upwork's fields against the live shapes. `lib/upwork-api.js` reads the answers;
 `test/api.test.mjs` tests it on the shapes known so far.
 
+## The API watch is the main one; Keep watching (2.9.0)
+
+The romva button and Alt+W on an Upwork search page now start a *Watch by Upwork API* (on a Find Work page they open
+your saved search page and watch that). *Watch as a page* is the second way, on the dashboard.
+
+**Keep watching** (on by default, a switch in the API panel) keeps an API watch going until you press Stop or sign betaU
+out (`keep.js`, local `keeps`):
+
+- Chrome restarted, or betaU reloaded or updated: the same search page is watched again (the tab Chrome reopened, or a
+  new background tab);
+- the watched tab closed, crashed or left Upwork: reopened a minute later (*Forget* on the dashboard lets it go);
+- signed out of Upwork: one Telegram alert; the sign-in tab is not touched while it is in front of you; as soon as it
+  leaves Upwork's sign-in page, the watch starts again;
+- watchdog: no check worked for 3 checks (10 min at least): the tab is reloaded; still nothing: closed and opened fresh.
+
+While it brings a watch back, romva hears "watching" (no alert). Three failed tries in a row are one alert, and it keeps
+trying (every 15 min at most).
+
+**The page's sign-in.** Upwork refuses it after a while (401). Then the page searches again in place (a new sign-in),
+rechecked a minute later; refused again: the tab is reloaded. How long each sign-in lasted is kept (local `signInLife`,
+the last 8, no token). From then on, when the newest one is expected to end before the next check, the page searches
+again in place just before. If that gave no new sign-in, betaU stops renewing early on that page. The API card shows the
+checks by the API and those that went the page's way, and Keep watching's restarts; the panel shows the sign-in's age
+and expected end.
+
 ## An API watch reads with betaU's own queries (2.0.6)
 
 After the live test passed (50 jobs, a job in full with 28 of 33 details, the client's name from the reviews), a
@@ -389,6 +414,8 @@ only (`node test/mail-send-page.mjs`), not yet on live Gmail or Outlook.
 While a page is watched, betaU tells romva every minute (`POST /api/upwork/watch`), and once when it stops. A stop you
 did not ask for (the watched tab closed, signed out of Upwork), or no word for 15 minutes (Chrome closed), is a
 "betaU stopped" Telegram alert on romva (Upwork → My profile → Telegram). Pressing Stop sends nothing.
+2.9.0: an API watch Keep watching brings back sends no alert while it does; signed out of Upwork, or 3 failed tries, is
+one alert.
 
 ## Tests
 
@@ -406,6 +433,7 @@ node test/mail-send-page.mjs      # 2.5.0, needs Chrome + puppeteer-core
 | `background.js` | Sign-in with a token, reading and saving a job |
 | `watch.js` | Watching pages (1.8.0: several, each with its own rules): cards, filters on the card, preview or tab, refresh, Cloudflare, Alt+W |
 | `content.js`, `content.css` | On upwork.com: the Save button, the job's visible details, a page's job links |
+| `keep.js` | 2.9.0, Keep watching: an API watch brought back until Stop (restarts, closed tab, Upwork sign-in), the watchdog |
 | `gql-hook.js`, `gql.js`, `lib/upwork-api.js` | 1.9.0, refresh method "Upwork API": the page's own Upwork API requests noted (page world), sent again from the watched tab, their answers read |
 | `lib/upwork-parse.js` | Reading a job from Upwork's data and from its text; shared by both |
 | `lib/filter.js` | The filter options, checking a job against them, and the Upwork search link |

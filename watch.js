@@ -20,12 +20,20 @@
  *   rules, queue: [{ id, url, title, inTab?, api?, uid?, data?, apiFailed? }], open: { [jobTabId]:
  *   { id, title, openedAt, cloudflareAt?, cloudflareRetry? } }, lastOpenAt, previewing: { id,
  *   title, startedAt, api?, waitCard? } | null, cloudflareAt?, apiCheckedAt?, apiMissingSaid?,
- *   shownAt? } }. Every change goes through mutate(), one at a time.
+ *   shownAt?, keepId?, apiOk?, apiFallbacks?, lastFallback?: { at, why }, authFails?, renewedAt?,
+ *   renewSince?, renewNoGood?, dogAt? } }. Every change goes through mutate(), one at a time.
+ *
+ * 2.9.0: the API watch is the main one (the romva button and Alt+W start it; a page watch is the
+ * second way). keep.js keeps an API watch going (Chrome restarted, tab closed, signed out of Upwork,
+ * no check working) until Stop is pressed. A refused sign-in: the page searches again in place,
+ * then the tab is reloaded; a sign-in about to end is renewed in the page before it does.
  */
 
 const MAX_WATCHES = 6;
 const WATCH_RELOAD = 'betaU-reload:';
 const WATCH_PUMP_ONCE = 'betaU-pump-once:';
+/** 2.9.0: an API check that did not work is tried again a minute later. */
+const WATCH_RECHECK = 'betaU-recheck:';
 const LIST_PAGE = /^https:\/\/www\.upwork\.com\/(?:nx\/find-work|nx\/search\/jobs|ab\/jobs\/search|nx\/jobs\/search|search\/jobs)/;
 
 // ------------------------------------------------------------------ the watched pages, as stored
@@ -114,7 +122,7 @@ function pageLabel(url) {
  * Starts watching the Upwork search or Find Work page on this tab (the page already watched: nothing).
  * `mode` 'api' (2.0.0, "Watch by Upwork API"): the tab is not refreshed; betaU sends its search again.
  */
-async function startWatch(tabId, mode = 'page') {
+async function startWatch(tabId, mode = 'page', { keepId = null } = {}) {
   const api = mode === 'api';
   const tab = await chrome.tabs.get(tabId);
   const url = tab.pendingUrl || tab.url || '';
@@ -129,6 +137,8 @@ async function startWatch(tabId, mode = 'page') {
   if (!(await signedIn())) throw new Error('Signed out. Paste a new token.');
   const rules = await rulesOf(null, mode);
   const watch = { tabId, windowId: tab.windowId, url, mode: api ? 'api' : 'page', startedAt: Date.now(), saved: 0, failed: 0, unmatched: 0, rules, queue: [], open: {}, lastOpenAt: 0, previewing: null };
+  // 2.9.0: an API watch is kept going (keep.js) while "Keep watching" is on.
+  if (api) watch.keepId = await keepFor(tabId, url, keepId);
   const added = await mutate((ws) => {
     if (ws[tabId]) return false;
     ws[tabId] = watch;
@@ -169,23 +179,6 @@ async function watchApiPage(url) {
   return startWatch(tab.id, 'api');
 }
 
-/** Waits until a tab has loaded (or `ms` passed). */
-function tabLoaded(tabId, ms) {
-  return new Promise((resolve) => {
-    const done = () => {
-      clearTimeout(timer);
-      chrome.tabs.onUpdated.removeListener(onUpdated);
-      resolve();
-    };
-    const onUpdated = (id, change) => {
-      if (id === tabId && change.status === 'complete') done();
-    };
-    const timer = setTimeout(done, ms);
-    chrome.tabs.onUpdated.addListener(onUpdated);
-    chrome.tabs.get(tabId).then((t) => t.status === 'complete' && done(), done);
-  });
-}
-
 /** Stops the user asked for, or that are not a stop at all: no alert. */
 const QUIET_STOPS = ['stopped from the dashboard', 'stopped on the page', 'signed out'];
 
@@ -199,6 +192,7 @@ async function stopOneWatch(tabId, why = 'stopped') {
   if (!w) return;
   await chrome.alarms.clear(`${WATCH_RELOAD}${tabId}`);
   await chrome.alarms.clear(`${WATCH_PUMP_ONCE}${tabId}`);
+  await chrome.alarms.clear(`${WATCH_RECHECK}${tabId}`);
   for (const jobTabId of Object.keys(w.open || {})) chrome.tabs.remove(Number(jobTabId)).catch(() => undefined);
   if (w.previewing) chrome.tabs.sendMessage(tabId, { type: 'betaU:preview-close' }).catch(() => undefined);
   delete runningPreview[tabId];
@@ -208,7 +202,12 @@ async function stopOneWatch(tabId, why = 'stopped') {
   const left = Object.keys(await allWatches()).length;
   if (!left) await chrome.alarms.clear(PUMP_ALARM);
   // Signed out: romva refused the token, and tells the user itself.
-  if (why === 'signed out') return;
+  if (why === 'signed out') return void keepLost(w, why);
+  // 2.9.0: an API watch keep.js brings back: no alert now (it says when it cannot).
+  if (w.keepId && (await keepLost(w, why)) === 'restore') {
+    if (!left) void watchBeat(true);
+    return;
+  }
   const quiet = QUIET_STOPS.includes(why);
   if (!left) void watchBeat(false, why, quiet);
   else if (!quiet) {
@@ -298,6 +297,11 @@ async function watchesForDashboard() {
       rules,
       // 1.9.0: what the "Upwork API" way has seen for this page.
       api: rules.refreshMethod === 'api' ? { ...(await apiState(w.tabId)), checkedAt: w.apiCheckedAt || null } : null,
+      // 2.9.0: kept going by keep.js, the checks that worked and those that went the page's way.
+      keep: w.keepId ? await keepSummary(w.keepId) : null,
+      apiOk: w.apiOk || 0,
+      apiFallbacks: w.apiFallbacks || 0,
+      lastFallback: w.lastFallback || null,
     });
   }
   return out.sort((a, b) => a.startedAt - b.startedAt);
@@ -1028,31 +1032,83 @@ async function apiRefresh(tabId) {
     return;
   }
   if (!found.ok) {
-    const quiet = found.missing && w.apiMissingSaid;
-    await mutate((ws) => {
-      if (ws[tabId] && found.missing) ws[tabId].apiMissingSaid = true;
+    // 2.9.0: a refused sign-in: how long it lasted is learned, and it is dropped.
+    if (found.expired) await noteExpired();
+    const fails = await mutate((ws) => {
+      const x = ws[tabId];
+      if (!x) return 0;
+      if (found.missing) x.apiMissingSaid = true;
+      x.apiFallbacks = (x.apiFallbacks || 0) + 1;
+      x.lastFallback = { at: Date.now(), why: found.why };
+      x.authFails = (x.authFails || 0) + 1;
+      return x.authFails;
     });
+    // 2.9.0: first the page searches again in place (it sends a new sign-in); still refused: the tab is reloaded.
+    const how = fails >= 2 ? 'page' : 'soft';
+    const quiet = found.missing && w.apiMissingSaid && how === 'soft';
     if (!quiet) {
       await log(
-        found.missing ? 'info' : 'error',
-        found.missing
-          ? `Upwork API: betaU has not noted ${pageLabel(w.url)}’s own Upwork sign-in yet (${found.why}): the page searches once by its search box, and its sign-in is noted then.`
-          : `Upwork API: the search did not work (${found.why}): the page is refreshed instead this time.`,
+        found.missing && fails < 2 ? 'info' : 'error',
+        found.missing && fails < 2
+          ? `Upwork API: betaU has no working Upwork sign-in of ${pageLabel(w.url)} now (${found.why}): the page searches once in place, and its new sign-in is noted then.`
+          : `Upwork API: the search did not work (${found.why}): ${how === 'page' ? 'the tab is reloaded' : 'the page searches again in place'} this time.`,
         { url: w.url },
       );
     }
-    return refreshPage(tabId, 'soft');
+    // Checked again in a minute, not at the next period.
+    await chrome.alarms.create(`${WATCH_RECHECK}${tabId}`, { delayInMinutes: 1 });
+    return refreshPage(tabId, how);
   }
-  await mutate((ws) => {
-    if (!ws[tabId]) return;
-    ws[tabId].apiCheckedAt = Date.now();
-    delete ws[tabId].apiMissingSaid;
+  const before = await mutate((ws) => {
+    const x = ws[tabId];
+    if (!x) return null;
+    const was = { authFails: x.authFails || 0, renewedAt: x.renewedAt || 0, renewSince: x.renewSince || 0, renewNoGood: Boolean(x.renewNoGood) };
+    x.apiCheckedAt = Date.now();
+    x.apiOk = (x.apiOk || 0) + 1;
+    delete x.apiMissingSaid;
+    delete x.authFails;
+    delete x.dogAt;
+    return was;
   });
+  if (!before) return;
+  if (before.authFails) await log('info', `Upwork API: ${pageLabel(w.url)} works again by the API.`, { url: w.url });
   // Sorted by relevance, a new job can sit below the 50 Upwork sends: newest first is needed.
   if (found.sort && !/recen|newest|date|posted|publish|create/i.test(found.sort)) {
     await sayOnce(tabId, 'sortSaid', `Upwork API: ${pageLabel(w.url)} is sorted by “${found.sort}”, so a new job can be missed. Sort it by Most recent on Upwork (the watch follows the page).`);
   }
   await enqueue(tabId, found.jobs.map((j) => ({ ...j, id: j.upworkId, full: true, api: true })));
+  await renewEarly(tabId, before);
+}
+
+/**
+ * 2.9.0: the page's sign-in renewed before Upwork refuses it: when the newest one is expected to
+ * end (the token's own end, or how long the last ones lasted) before the next check, the page
+ * searches again in place (no reload), and sends a new one. When that gave no new sign-in, betaU
+ * stops renewing early on this page and waits for Upwork's refusal instead (no needless reloads).
+ */
+async function renewEarly(tabId, before) {
+  const w = await getWatch(tabId);
+  if (!w || w.queue.length || w.previewing) return;
+  const info = await signInInfo();
+  // The last early renewal: did the page send a new sign-in?
+  if (before.renewedAt && !before.renewNoGood && before.renewSince && info.since === before.renewSince) {
+    await mutate((ws) => {
+      if (ws[tabId]) ws[tabId].renewNoGood = true;
+    });
+    await log('info', `Upwork API: searching again in the page gave no new sign-in, so betaU renews it when Upwork refuses it (one search in place, then a reload).`, { url: w.url });
+    return;
+  }
+  if (before.renewNoGood || !info.noted || !info.expiresAt) return;
+  if (Date.now() - before.renewedAt < 10 * 60_000) return;
+  const rules = await rulesOf(w);
+  if (Date.now() < info.expiresAt - (rules.reloadMinutes + 2) * 60_000) return;
+  await mutate((ws) => {
+    if (!ws[tabId]) return;
+    ws[tabId].renewedAt = Date.now();
+    ws[tabId].renewSince = info.since;
+  });
+  await log('info', `Upwork API: the page’s sign-in ends ${info.expiresAt > Date.now() ? `in about ${Math.max(1, Math.round((info.expiresAt - Date.now()) / 60_000))} min` : 'about now'}: renewed early, the page searches again in place.`, { url: w.url });
+  await refreshPage(tabId, 'soft');
 }
 
 /** A note logged once per watched page (`flag` remembers it on the watch). */
@@ -1129,13 +1185,20 @@ async function watchFromPage(tabId, { toggle = false } = {}) {
     return toast(tabId, 'Stopped watching this page.');
   }
   if (v.kind === 'job' && v.panel) return toast(tabId, 'Close the job’s details panel first, then watch the search page.', true);
-  if (v.kind !== 'list') return toast(tabId, 'betaU watches a search or Find Work page. Open one, then press its romva button or Alt+W.', true);
+  if (v.kind !== 'list') return toast(tabId, 'betaU watches an Upwork search page. Open one, then press its romva button or Alt+W.', true);
   try {
-    await startWatch(tabId);
+    // 2.9.0: the API watch first. A Find Work page has no search settings: the saved search page is watched instead.
+    const tab = await chrome.tabs.get(tabId);
+    if (!/\/search\/jobs|\/jobs\/search/.test(tab.url || '')) {
+      await toast(tabId, 'Find Work has no search settings for Upwork’s API: betaU opens your saved search page in a new tab and watches it.');
+      await watchApiPage();
+      return;
+    }
+    await startWatch(tabId, 'api');
     const w = await getWatch(tabId);
     const rules = await rulesOf(w);
     const others = Object.keys(await allWatches()).length - 1;
-    await toast(tabId, `Watching this page: new jobs that match your filters are saved to romva (refresh every ${rules.reloadMinutes} min).${others ? ` ${others + 1} pages watched now.` : ''}`);
+    await toast(tabId, `Watching this page by Upwork API: every ${rules.reloadMinutes} min betaU searches it, no reload; new jobs that match your filters are saved to romva.${others ? ` ${others + 1} pages watched now.` : ''}`);
   } catch (error) {
     await log('error', `Could not watch: ${error.message}`);
     await toast(tabId, `Could not watch: ${error.message}`, true);
@@ -1191,6 +1254,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     // 2.8.0: "Watch by API" opens the saved search page in a new tab and watches it.
     case 'betaU:watch-api-url':
       return reply(watchApiPage(message.url).then((r) => ({ ok: true, ...r })));
+    // 2.9.0: a watch keep.js is bringing back, forgotten (not brought back).
+    case 'betaU:keep-forget':
+      return reply(keepForget(String(message.id || '')).then(() => ({ ok: true })));
     case 'betaU:watch-stop':
       return reply((message.tabId ? stopOneWatch(Number(message.tabId), 'stopped from the dashboard') : stopWatch('stopped from the dashboard')).then(() => ({ ok: true })));
     case 'betaU:watch-rules':
@@ -1223,6 +1289,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             settings: s,
             filters: F.summary(stored.filter),
             watches: await watchesForDashboard(),
+            // 2.9.0: API watches keep.js is bringing back, and the page's sign-in (age, expected end).
+            restoring: await keepsRestoring(),
+            signIn: await signInInfo(),
             maxWatches: MAX_WATCHES,
             waiting: await waitingJobs(),
             today: stored.today.date === todayKey() ? stored.today.count || 0 : 0,
@@ -1235,7 +1304,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       );
     // The rules a newly watched page starts with (the dashboard's "Rules for new pages").
     case 'betaU:settings':
-      return reply(local.set(message.settings).then(() => ({ ok: true })));
+      return reply(
+        local.set(message.settings).then(async () => {
+          // 2.9.0: "Keep watching" switched: the API watches now open are kept going, or none is.
+          if (message.settings && 'keepWatching' in message.settings) await keepSwitched(Boolean(message.settings.keepWatching));
+          return { ok: true };
+        }),
+      );
     case 'betaU:waiting-remove':
       return reply(removeWaiting(String(message.kind || ''), String(message.id || '')).then((removed) => ({ ok: removed })));
     case 'betaU:clear-log':
@@ -1262,6 +1337,7 @@ chrome.tabs.onUpdated.addListener((tabId, change) => {
         await mutate((ws) => {
           if (ws[tabId]) ws[tabId].url = change.url;
         });
+        if (w.keepId) await keepUrl(w.keepId, change.url);
       }
     });
   }
@@ -1283,6 +1359,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name.startsWith(WATCH_PUMP_ONCE)) void pump(Number(alarm.name.slice(WATCH_PUMP_ONCE.length)));
   if (alarm.name.startsWith(WATCH_RELOAD)) void refreshWatched(Number(alarm.name.slice(WATCH_RELOAD.length)));
+  if (alarm.name.startsWith(WATCH_RECHECK)) void refreshWatched(Number(alarm.name.slice(WATCH_RECHECK.length)));
   if (alarm.name === PUMP_ALARM) {
     void allWatches().then((ws) => {
       const ids = Object.keys(ws);

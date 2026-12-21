@@ -278,10 +278,19 @@ function drawWatches(watches) {
         ),
         el('div', { class: 'muted small' }, `Watching since ${time(w.startedAt)}`),
         w.api ? apiLine(w.api) : null,
+        isApi ? healthLine(w) : null,
         rules,
       );
     }),
   );
+}
+
+/** 2.9.0: an API watch's checks (by the API / the page's way) and Keep watching's restarts. */
+function healthLine(w) {
+  const parts = [`Checks by the API: ${w.apiOk}`];
+  if (w.apiFallbacks) parts.push(`the page’s way: ${w.apiFallbacks}${w.lastFallback ? ` (last ${time(w.lastFallback.at)}: ${w.lastFallback.why})` : ''}`);
+  if (w.keep) parts.push(w.keep.restarts ? `kept going · brought back ${w.keep.restarts} time${w.keep.restarts === 1 ? '' : 's'} (last ${time(w.keep.restartedAt)}: ${w.keep.lastWhy})` : 'kept going (Keep watching)');
+  return el('div', { class: 'muted small api-line' }, parts.join(' · '));
 }
 
 /** 1.9.0: what the "Upwork API" way has learned from the page, and its last check. */
@@ -318,10 +327,53 @@ function drawApiUrl(watches) {
   const box = $('api-url');
   if (document.activeElement !== box) box.value = s.apiWatchUrl || '';
   $('api-url-reset').hidden = !s.apiWatchUrlDefault || s.apiWatchUrl === s.apiWatchUrlDefault;
+  $('keep-watching').checked = s.keepWatching !== false;
+  drawRestoring(status.restoring || []);
+  drawSignIn(status.signIn, watches.some((w) => w.mode === 'api'));
   const full = watches.length >= status.maxWatches;
   const btn = $('api-watch-btn');
   if (btn.textContent !== 'Opening…') btn.disabled = full;
   btn.title = full ? `Up to ${status.maxWatches} pages at once` : 'Open this page in a new tab and watch it by Upwork API';
+}
+
+/** 2.9.0: the API watches Keep watching is bringing back, each with Forget. */
+function drawRestoring(rows) {
+  const list = $('restoring');
+  list.hidden = !rows.length;
+  list.replaceChildren(
+    ...rows.map((k) => {
+      const forget = el('button', { class: 'ghost small danger', title: 'Do not bring this watch back' }, 'Forget');
+      forget.addEventListener('click', async () => {
+        forget.disabled = true;
+        await send({ type: 'betaU:keep-forget', id: k.id });
+        await render();
+      });
+      const when = k.opening ? 'opening it now…' : k.signedOut ? 'waiting for you to sign in to Upwork' : k.retryAt ? `next try ${inMinutes(k.retryAt)}` : 'soon';
+      return el(
+        'li',
+        { class: 'page' },
+        el('span', { class: `dot ${k.signedOut || k.alerted ? 'dot-warn' : 'dot-busy'}` }),
+        el('div', { class: 'grow' }, el('div', { class: 'page-name' }, `Bringing back: ${k.label}`), el('div', { class: 'muted small' }, `Stopped: ${k.why}${k.tries ? ` · tried ${k.tries} time${k.tries === 1 ? '' : 's'}` : ''} · ${when}`)),
+        forget,
+      );
+    }),
+  );
+}
+
+/** 2.9.0: the page's Upwork sign-in betaU uses: its age, and when it is renewed. */
+function drawSignIn(si, watching) {
+  const line = $('api-signin');
+  if (!si || !watching) {
+    line.textContent = si?.life ? `A page’s Upwork sign-in lasted about ${Math.round(si.life / 60_000)} min (learned from ${si.samples}).` : '';
+    return;
+  }
+  if (!si.noted) {
+    line.textContent = 'Upwork sign-in: not noted yet (the page’s next search notes it).';
+    return;
+  }
+  const age = Math.max(0, Math.round((Date.now() - si.since) / 60_000));
+  const ends = si.expiresAt ? (si.expiresAt > Date.now() ? `ends ${inMinutes(si.expiresAt)}, renewed in the page just before` : 'should end about now') : 'how long it lasts is not learned yet (betaU learns it the first time Upwork refuses one)';
+  line.textContent = `Upwork sign-in: noted ${age ? `${age} min ago` : 'just now'} · ${ends}${si.by === 'learned' ? ` (one lasts about ${Math.round(si.life / 60_000)} min, learned from ${si.samples})` : si.by === 'token' ? ' (from the token itself)' : ''}.`;
 }
 
 /** Saves the box's address; false (and says why) when it is not an Upwork search page. */
@@ -349,7 +401,7 @@ function drawPageList(list, tabs, watches, mode) {
     return;
   }
   const full = watches.length >= status.maxWatches;
-  const label = mode === 'api' ? 'Watch by API' : 'Watch';
+  const label = mode === 'api' ? 'Watch by API' : 'Watch as a page';
   list.replaceChildren(
     ...tabs.map((t) => {
       const watch = el('button', { class: 'small', disabled: full || undefined, title: full ? `Up to ${status.maxWatches} pages at once` : mode === 'api' ? 'Watch this page by Upwork API (no reload)' : 'Watch this page' }, label);
@@ -744,6 +796,10 @@ $('api-test-btn').addEventListener('click', async () => {
 });
 
 $('api-url').addEventListener('change', () => void saveApiUrl());
+$('keep-watching').addEventListener('change', async (e) => {
+  await send({ type: 'betaU:settings', settings: { keepWatching: e.target.checked } });
+  await render();
+});
 $('api-url-reset').addEventListener('click', async () => {
   await send({ type: 'betaU:settings', settings: { apiWatchUrl: null } });
   $('api-url-say').textContent = '';

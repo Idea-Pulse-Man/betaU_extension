@@ -333,3 +333,12 @@ a.log-body:hover .log-text { text-decoration: underline; }
 .api-url { margin: 8px 0; font-size: 12px; }
 .api-url input { font-family: ui-monospace, Consolas, monospace; font-size: 11px; }
 #api-url-say.bad { color: var(--error); }
+
+/* 2.9.0: Keep watching, the watches it brings back, the page's sign-in */
+.keep-switch { margin: 10px 0 6px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--card); }
+.restoring { margin: 6px 0; }
+.restoring .page { align-items: center; gap: 10px; }
+.dot.dot-busy { background: var(--busy); box-shadow: 0 0 0 0 color-mix(in srgb, var(--busy) 60%, transparent); }
+.dot.dot-warn { background: var(--warn); animation: none; }
+.api-signin:empty { display: none; }
+h2 .chip { margin-left: 6px; vertical-align: middle; font-size: 11px; }
