@@ -1,5 +1,7 @@
-// node tools/build.mjs: dist/betaU-<version>.zip, the zip an Upwork Admin uploads on romva (Upwork → Tokens), PLAN.md
-// section 3 C. Only the extension's own files: the manifest, the scripts, the pages, their styles and the icons (no tests,
+// node tools/build.mjs (or double-click build.cmd): the release in production/, made fresh each time:
+//   production/betaU/                 the built extension, for chrome://extensions → Load unpacked
+//   production/betaU-<version>.zip    the zip an Upwork Admin uploads on romva (Upwork → Tokens), PLAN.md section 3 C
+// Only the extension's own files: the manifest, the scripts, the pages, their styles and the icons (no tests,
 // tools, notes or .git). The scripts lose their comments and spacing (esbuild, whitespace and syntax only: every name
 // stays, so scripts that share names across files and the functions run in the page keep working). Without esbuild
 // (offline), the scripts are copied as they are, and it says so.
@@ -91,10 +93,17 @@ end.writeUInt16LE(files.size, 8);
 end.writeUInt16LE(files.size, 10);
 end.writeUInt32LE(directory.length, 12);
 end.writeUInt32LE(offset, 16);
-mkdirSync(join(root, 'dist'), { recursive: true });
-const zipPath = join(root, 'dist', `betaU-${version}.zip`);
+const production = join(root, 'production');
+rmSync(production, { recursive: true, force: true });
+const unpacked = join(production, 'betaU');
+for (const [path, body] of files) {
+  mkdirSync(dirname(join(unpacked, path)), { recursive: true });
+  writeFileSync(join(unpacked, path), body);
+}
+const zipPath = join(production, `betaU-${version}.zip`);
 writeFileSync(zipPath, Buffer.concat([...locals, directory, end]));
 const before = scripts.reduce((sum, path) => sum + readFileSync(join(root, path)).length, 0);
 const after = scripts.reduce((sum, path) => sum + files.get(path).length, 0);
 console.log(`${relative(root, zipPath)}: ${files.size} files, scripts ${Math.round(before / 1024)} KB → ${Math.round(after / 1024)} KB${minified ? '' : ' (not made smaller)'}.`);
-console.log('Upload it on romva: Upwork → Tokens → betaU → Upload a new betaU (.zip).');
+console.log(`${relative(root, unpacked)}: the same files unpacked (chrome://extensions → Load unpacked).`);
+console.log('Upload the zip on romva: Upwork → Tokens → betaU → Upload a new betaU (.zip).');

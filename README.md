@@ -25,9 +25,10 @@ The romva address is `https://romva.space`. To use a local server, open **Server
 
 ### betaU from romva (2.7.0, PLAN.md section 3 C)
 
-- **Making a release:** `node tools/build.mjs` writes `dist/betaU-<version>.zip`: only the extension's own files (the
-  manifest, scripts, pages, styles, icons), the scripts without comments or spacing (esbuild, every name kept). Upload
-  it on romva: **Upwork → Tokens → betaU → Upload a new betaU (.zip)**. romva keeps only those files even from a zip of
+- **Making a release:** double-click `build.cmd` (or `node tools/build.mjs`). It empties `production/` and writes
+  `production/betaU/` (the built extension, for chrome://extensions → Load unpacked) and
+  `production/betaU-<version>.zip`: only the extension's own files (the manifest, scripts, pages, styles, icons), the
+  scripts without comments or spacing (esbuild, every name kept). Upload the zip on romva: **Upwork → Tokens → betaU → Upload a new betaU (.zip)**. romva keeps only those files even from a zip of
   the whole folder (no .git, tests or notes).
 - **Getting it:** each Upwork user downloads the newest on the **Upwork Dashboard** (**Download betaU**), as their own
   copy: `romva-copy.json` carries its id, and betaU sends it with every call (`X-BetaU-Copy`). The Tokens page says
