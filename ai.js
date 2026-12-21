@@ -70,9 +70,14 @@ function aiChatUrl(site, search = true) {
 }
 
 /*
- * One search per AI at a time, different AIs side by side (1.6.1): Gemini's quick find
- * does not wait for a ChatGPT Find people. storage.session `aiTasks`: { [site]: state }.
+ * Different AIs side by side (1.6.1), and since 3.0.0 several searches of the same AI too
+ * (user, 2026-12-21: "make multi process working"): the user's own searches (a proposal step,
+ * Find people, Find contact info) each get their own window, up to MAX_WINDOWS per AI; the
+ * quick finds stay one per AI. storage.session `aiTasks`: { [taskId]: state }.
  */
+const MAX_WINDOWS = 4;
+/** A quick find (a job waiting to be saved, or romva's queued one), not a search the user started. */
+const isQuickFind = (state) => Boolean(state.local || state.auto);
 let aiLock = Promise.resolve();
 /** One change of the AIs' states at a time. `change(map)` → the new map, or null (unchanged). */
 function withAi(change) {
@@ -89,21 +94,21 @@ async function aiStates() {
   const { aiTasks = {} } = await session.get({ aiTasks: {} });
   return aiTasks;
 }
-const aiStateOf = async (site) => (await aiStates())[site] || null;
+const aiStateById = async (taskId) => (await aiStates())[taskId] || null;
+const aiStatesOf = async (site) => Object.values(await aiStates()).filter((s) => s.site === site);
 const aiStateWhere = async (test) => Object.values(await aiStates()).find(test) || null;
-const setAiState = (state) => withAi((map) => ({ ...map, [state.site]: state }));
+const setAiState = (state) => withAi((map) => ({ ...map, [state.taskId]: state }));
 /**
- * That search's state gone (another search of the same AI started since is left alone):
- * { left, removed }. Not removed: another call ended it already (the minute's alarm and the
- * next look can find the same late search at once), so it is not ended twice.
+ * That search's state gone: { left, removed }. Not removed: another call ended it already (the
+ * minute's alarm and the next look can find the same late search at once), so it is not ended twice.
  */
 async function takeAiState(state) {
   let removed = false;
   const left = await withAi((map) => {
-    if (!map[state.site] || map[state.site].taskId !== state.taskId) return null;
+    if (!map[state.taskId]) return null;
     removed = true;
     const next = { ...map };
-    delete next[state.site];
+    delete next[state.taskId];
     return next;
   });
   return { left, removed };
@@ -122,8 +127,9 @@ async function pauseAi(site, ms) {
   await session.set({ aiPaused: { ...aiPaused, [site]: ms ? Date.now() + ms : 0 } });
 }
 
-/** Each AI's window a little apart, so two open at once do not hide each other. */
-const windowLeft = (site) => 40 + Math.max(0, Object.keys(AI_NAMES).indexOf(site)) * 60;
+/** Each AI's window a little apart, so two open at once do not hide each other (`nth`: that AI's nth window open, from 0). */
+const windowLeft = (site, nth = 0) => 40 + Math.max(0, Object.keys(AI_NAMES).indexOf(site)) * 60 + nth * 30;
+const windowTop = (nth = 0) => 40 + nth * 30;
 
 function tabLoaded(tabId, ms = 60_000) {
   return new Promise((resolve) => {
@@ -209,21 +215,23 @@ async function startAiTask(taskId, options = {}) {
 async function openAiTask(taskId, { auto = false, site: knownSite = null } = {}) {
   if (!(await signedIn())) throw new Error('betaU is not signed in. Open betaU and paste your token.');
   // Which AI first (a peek leaves the search waiting on romva): only that AI's window has to be free.
-  const site = knownSite || (await api(`/api/upwork/ai-tasks/${encodeURIComponent(taskId)}?peek=1`)).site;
-  const now = await aiStateOf(site);
-  if (isLive(now)) {
-    if (now.taskId === taskId) return { ok: true };
-    if (auto || !now.auto) throw new Error(`betaU is asking ${aiName(now.site)} for another search now. Try again when it is done.`);
-    // A job waiting to be saved goes back to the front of the line; a quick find of romva's stops.
-    if (now.local) await endAiTask(now, null, { requeue: true });
-    else await endAiTask(now, 'Stopped for a search started on romva.');
-  } else if (now) {
-    await endAiTask(now, `The AI did not answer in ${limitOf(now) / 60_000} minutes.`);
-  }
+  // (takeNextTask knows the site and whether it is a queued quick find; the page's click peeks.)
+  const peek = knownSite ? null : await api(`/api/upwork/ai-tasks/${encodeURIComponent(taskId)}?peek=1`);
+  const site = knownSite || peek.site;
+  const queued = peek ? Boolean(peek.auto) : auto;
+  if (await aiStateById(taskId)) return { ok: true };
+  // 3.0.0: several at once. Searches past their time end first (their windows close).
+  for (const old of await aiStatesOf(site)) if (!isLive(old)) await endLate(old);
+  const open = await aiStatesOf(site);
+  // romva's queued quick find: one per AI (the user's own searches run beside it).
+  if (queued && open.some(isQuickFind)) throw new Error(`betaU is already asking ${aiName(site)} for a quick find.`);
+  const mine = open.filter((s) => !isQuickFind(s));
+  if (!queued && mine.length >= MAX_WINDOWS) throw new Error(`betaU is asking ${aiName(site)} for ${mine.length} searches now (${MAX_WINDOWS} at most). Try again when one is done.`);
   const task = await api(`/api/upwork/ai-tasks/${encodeURIComponent(taskId)}`);
   // 1.8.3: romva says whether the AI may search the web (a proposal step that only writes: no).
   const webSearch = task.webSearch !== false;
-  const made = await chrome.windows.create({ url: aiChatUrl(task.site, webSearch), type: 'popup', width: 520, height: 720, left: windowLeft(task.site), top: 40, focused: !auto });
+  const nth = open.length % 6;
+  const made = await chrome.windows.create({ url: aiChatUrl(task.site, webSearch), type: 'popup', width: 520, height: 720, left: windowLeft(task.site, nth), top: windowTop(nth), focused: !auto });
   const tabId = made.tabs?.[0]?.id;
   if (!tabId) throw new Error('betaU could not open a window.');
   const level = task.level === 'light' ? 'light' : 'deep';
@@ -332,9 +340,9 @@ async function waitBeforeSave(item) {
   if (asking) {
     if (byHand && asking.item.source !== 'page') {
       await withAi((map) => {
-        const now = map[asking.site];
-        if (!now || now.taskId !== asking.taskId) return null;
-        return { ...map, [asking.site]: { ...now, item: { ...now.item, source: 'page', tabId: item.tabId ?? now.item.tabId } } };
+        const now = map[asking.taskId];
+        if (!now) return null;
+        return { ...map, [asking.taskId]: { ...now, item: { ...now.item, source: 'page', tabId: item.tabId ?? now.item.tabId } } };
       });
     }
     return { ok: true, already: 'asking' };
@@ -623,7 +631,8 @@ function looksLikePeople(answer) {
 /** The first waiting job: its AI (the lane's: its own, or the backup's) in a window that does not take the focus. */
 async function startPreSave(item, lane = 'main') {
   const site = laneSite(item, lane);
-  const made = await chrome.windows.create({ url: aiChatUrl(site), type: 'popup', width: 520, height: 720, left: windowLeft(site), top: 40, focused: false });
+  const nth = (await aiStatesOf(site)).length % 6;
+  const made = await chrome.windows.create({ url: aiChatUrl(site), type: 'popup', width: 520, height: 720, left: windowLeft(site, nth), top: windowTop(nth), focused: false });
   const tabId = made.tabs?.[0]?.id;
   if (!tabId) throw new Error('betaU could not open a window.');
   const level = item.ask.level === 'deep' ? 'deep' : 'light';
@@ -724,7 +733,11 @@ async function takeNextTask() {
     if (paused.length) await flushStuck('The quick-find AI could not be used (signed out, or a check). Not asked.');
     // One that waited 30 minutes is saved without its AI.
     await flushPreSaves('Waited 30 minutes for the AI. Not asked.', PRESAVE_WAIT_MS);
-    const busy = new Set([...Object.keys(await aiStates()), ...paused]);
+    // 3.0.0: an AI is busy for the quick finds while one of them runs there (the user's own searches
+    // run beside it), and for romva's queue also when the user's searches fill its windows.
+    const states = Object.values(await aiStates());
+    const busy = new Set([...states.filter(isQuickFind).map((s) => s.site), ...paused]);
+    const full = Object.keys(AI_NAMES).filter((s) => states.filter((st) => st.site === s && !isQuickFind(st)).length >= MAX_WINDOWS);
     const { apiRuns = [] } = await session.get({ apiRuns: [] });
     let keyBusy = apiRuns.some((r) => r.backup);
     /** The lane free for this job now: its own AI's window first, else the backup (2.1.0). */
@@ -755,7 +768,7 @@ async function takeNextTask() {
     }
     // Then romva's own queue, for the AIs still free.
     for (let n = 0; n < Object.keys(AI_NAMES).length; n += 1) {
-      const skip = [...busy].join(',');
+      const skip = [...new Set([...busy, ...full])].join(',');
       const next = await api(`/api/upwork/ai-tasks/next${skip ? `?busy=${encodeURIComponent(skip)}` : ''}`).catch(() => null);
       // (An older romva gives the oldest search whatever its AI: it waits for the next look.)
       if (!next || !next.task || busy.has(next.task.site)) break;
@@ -840,8 +853,8 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
  * apart later; then it ends (a waiting job: the other lane, or saved without the AI).
  */
 async function endLate(state) {
-  const now = await aiStateOf(state.site);
-  if (!now || now.taskId !== state.taskId) return;
+  const now = await aiStateById(state.taskId);
+  if (!now) return;
   // 2.4.0: a whole answer already on the page (its end buttons never drawn) is taken, not lost.
   // 2.9.6: a proposal step's too, when its ===END=== line is there (a long answer whose end was missed).
   if (now.tabId) {
@@ -920,8 +933,8 @@ async function nudgeWindow(state) {
     return;
   }
   if (!did) return;
-  const now = await aiStateOf(state.site);
-  if (now && now.taskId === state.taskId) await setAiState({ ...now, nudged: (now.nudged || 0) + 1 });
+  const now = await aiStateById(state.taskId);
+  if (now) await setAiState({ ...now, nudged: (now.nudged || 0) + 1 });
   await log('ai', `${aiName(state.site)}: the question had not gone; ${did}.`);
 }
 
