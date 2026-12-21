@@ -5,7 +5,7 @@
 // tools, notes or .git). The scripts lose their comments and spacing (esbuild, whitespace and syntax only: every name
 // stays, so scripts that share names across files and the functions run in the page keep working). Without esbuild
 // (offline), the scripts are copied as they are, and it says so.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, execSync } from 'node:child_process';
 import { deflateRawSync } from 'node:zlib';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -22,11 +22,11 @@ const others = ['manifest.json', ...own('.', (n) => /\.(?:html|css)$/.test(n)), 
 const out = mkdtempSync(join(tmpdir(), 'betau-build-'));
 let minified = true;
 try {
-  execFileSync(
-    process.platform === 'win32' ? 'npx.cmd' : 'npx',
-    ['--yes', 'esbuild@0.24.2', ...scripts, `--outdir=${out}`, '--outbase=.', '--minify-whitespace', '--minify-syntax', '--legal-comments=none', '--charset=utf8', '--log-level=warning'],
-    { cwd: root, stdio: 'inherit', shell: process.platform === 'win32' },
-  );
+  // One command line (npx is a .cmd on Windows, so it needs a shell; a line, not an argument list, avoids Node's
+  // DEP0190 warning). Every part is this folder's own file names or the scratch folder, quoted.
+  const args = ['--yes', 'esbuild@0.24.2', ...scripts, `--outdir=${out}`, '--outbase=.', '--minify-whitespace', '--minify-syntax', '--legal-comments=none', '--charset=utf8', '--log-level=warning'];
+  // npx itself unquoted: a quoted "npx" makes npx.cmd look for npm inside this folder.
+  execSync(`npx ${args.map((a) => `"${a}"`).join(' ')}`, { cwd: root, stdio: 'inherit' });
 } catch {
   minified = false;
   console.warn('esbuild could not run: the scripts are copied as they are.');
