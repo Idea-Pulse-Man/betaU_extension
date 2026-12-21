@@ -174,7 +174,7 @@ function watchEndLine(taskId, holdMs) {
   if (window.__betaUEndWatch === taskId) return;
   window.__betaUEndWatch = taskId;
   const lastReply = () => {
-    const replies = document.querySelectorAll('[data-message-author-role="assistant"], model-response, [data-testid="assistant-message"], .font-claude-response, .ds-markdown');
+    const replies = document.querySelectorAll('[data-message-author-role="assistant"], li[data-message-role="assistant"], li[data-message-role="assistant"] [data-assistant-markdown-root], model-response, [data-testid="assistant-message"], .font-claude-response, .ds-markdown');
     const last = replies[replies.length - 1];
     return last ? last.innerText || '' : '';
   };
@@ -202,7 +202,9 @@ function watchEndLine(taskId, holdMs) {
     sends += 1;
     document.documentElement.setAttribute('data-betau-end-sent', String(sends));
     const buttons = Array.from(document.querySelectorAll('button'));
-    const stop = buttons.filter((b) => /\bstop\b/i.test(label(b))).map(label).slice(0, 3);
+    // ChatGPT's lightweight page: its Send/Stop button is read by its stop icon, not its label.
+    const stopIcon = (b) => b.querySelector('[data-composer-stop-icon]');
+    const stop = buttons.filter((b) => (stopIcon(b) ? !stopIcon(b).hidden : /\bstop\b/i.test(label(b)))).map(label).slice(0, 3);
     const heading = /(^|\n)\s*ChatGPT said:?\s*(\n|$)/i.test(document.body.innerText || '');
     try {
       const sent = chrome.runtime.sendMessage({ type: 'betaU:ai-end-line', taskId, answer: text, page: { shown: document.visibilityState, focused: document.hasFocus(), stop, heading, sends } });
@@ -1003,12 +1005,19 @@ async function endLineStuck(state) {
     const [{ result } = {}] = await chrome.scripting.executeScript({
       target: { tabId: state.tabId },
       func: () => {
-        const replies = document.querySelectorAll('[data-message-author-role="assistant"], model-response, [data-testid="assistant-message"], .font-claude-response, .ds-markdown');
+        const replies = document.querySelectorAll('[data-message-author-role="assistant"], li[data-message-role="assistant"], li[data-message-role="assistant"] [data-assistant-markdown-root], model-response, [data-testid="assistant-message"], .font-claude-response, .ds-markdown');
         const last = replies[replies.length - 1];
         const label = (b) => `${b.getAttribute('aria-label') || ''} ${b.getAttribute('data-testid') || ''}`;
         return {
           text: last ? last.innerText || '' : '',
-          stop: Array.from(document.querySelectorAll('button')).some((b) => /\bstop\b/i.test(label(b))),
+          // ChatGPT's lightweight page: a finished answer is marked data-message-complete, and its
+          // Send/Stop button is read by its stop icon, not its label.
+          stop:
+            !last?.closest?.('li[data-message-role="assistant"]')?.hasAttribute('data-message-complete') &&
+            Array.from(document.querySelectorAll('button')).some((b) => {
+              const icon = b.querySelector('[data-composer-stop-icon]');
+              return icon ? !icon.hidden : /\bstop\b/i.test(label(b));
+            }),
           sends: Number(document.documentElement.getAttribute('data-betau-end-sent') || 0),
           shown: document.visibilityState,
         };
@@ -1044,7 +1053,7 @@ async function lastReply(tabId, whole = false) {
       target: { tabId },
       args: [whole],
       func: (all) => {
-        const replies = document.querySelectorAll('model-response, [data-message-author-role="assistant"], [data-testid="assistant-message"], .font-claude-response, .ds-markdown');
+        const replies = document.querySelectorAll('model-response, [data-message-author-role="assistant"], li[data-message-role="assistant"], li[data-message-role="assistant"] [data-assistant-markdown-root], [data-testid="assistant-message"], .font-claude-response, .ds-markdown');
         const last = replies[replies.length - 1];
         if (!last) return '';
         if (all) return last.innerText || '';
@@ -1074,7 +1083,7 @@ async function nudgeWindow(state) {
       func: (mayResend) => {
         document.dispatchEvent(new Event('betau-render-pump'));
         if (!mayResend) return null;
-        const asked = document.querySelectorAll('user-query, [data-message-author-role="user"], [data-testid="user-message"]').length;
+        const asked = document.querySelectorAll('user-query, [data-message-author-role="user"], li[data-message-role="user"], [data-testid="user-message"]').length;
         const box = document.querySelector('rich-textarea [contenteditable="true"], #prompt-textarea, div.ProseMirror[contenteditable="true"], [contenteditable="true"][role="textbox"], textarea');
         const held = box ? String(box.value ?? box.innerText ?? '').trim().length : 0;
         if (asked || held < 200) return null;
@@ -1111,15 +1120,19 @@ async function windowSnapshot(tabId) {
       target: { tabId },
       func: () => {
         const flat = (text) => String(text || '').replace(/\s+/g, ' ').trim();
-        const replies = document.querySelectorAll('model-response, [data-message-author-role="assistant"], [data-testid="assistant-message"], .font-claude-response, .ds-markdown');
-        const asked = document.querySelectorAll('user-query, [data-message-author-role="user"], [data-testid="user-message"]');
+        const replies = document.querySelectorAll('model-response, [data-message-author-role="assistant"], li[data-message-role="assistant"], li[data-message-role="assistant"] [data-assistant-markdown-root], [data-testid="assistant-message"], .font-claude-response, .ds-markdown');
+        const asked = document.querySelectorAll('user-query, [data-message-author-role="user"], li[data-message-role="user"], [data-testid="user-message"]');
         const last = replies[replies.length - 1];
         const box = document.querySelector('rich-textarea [contenteditable="true"], #prompt-textarea, [contenteditable="true"][role="textbox"], div.ProseMirror[contenteditable="true"], textarea');
         const boxText = box ? flat(box.value ?? box.innerText) : '';
         const label = (b) => `${b.getAttribute('aria-label') || ''} ${b.getAttribute('data-testid') || ''}`;
-        const stop = Array.from(document.querySelectorAll('button')).some((b) => /\bstop\b/i.test(label(b)));
-        const ended = last ? Array.from(last.querySelectorAll('button')).some((b) => /^(copy|redo|good response|bad response|show more options)\b/i.test(label(b).trim())) : false;
-        return { shown: document.visibilityState, focused: document.hasFocus(), path: location.pathname, asked: asked.length, replies: replies.length, last: flat(last?.innerText).slice(0, 160), box: boxText.length, stop, ended };
+        const stop = Array.from(document.querySelectorAll('button')).some((b) => {
+          const icon = b.querySelector('[data-composer-stop-icon]');
+          return icon ? !icon.hidden : /\bstop\b/i.test(label(b));
+        });
+        const ended = last ? last.closest('li[data-message-role="assistant"]')?.hasAttribute('data-message-complete') || Array.from((last.closest('li[data-message-role="assistant"]') || last).querySelectorAll('button')).some((b) => /^(copy|redo|good response|bad response|show more options)\b/i.test(label(b).trim())) : false;
+        const answers = new Set(Array.from(replies).map((r) => r.closest('li[data-message-role]') || r)).size;
+        return { shown: document.visibilityState, focused: document.hasFocus(), path: location.pathname, asked: asked.length, replies: answers, last: flat(last?.innerText).slice(0, 160), box: boxText.length, stop, ended };
       },
     });
     if (!result) return '';
