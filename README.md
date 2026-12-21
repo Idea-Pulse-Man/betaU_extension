@@ -25,6 +25,11 @@ The romva address is `https://romva.space`. To use a local server, open **Server
 
 ### betaU from romva (2.7.0, PLAN.md section 3 C)
 
+- **Build + upload in one go:** double-click `upload.bat`. It runs the build below, then sends the zip to romva
+  (`POST /api/upwork/betau`, as Upwork → Tokens does). The first time it asks for an Upwork Admin's romva email,
+  password and, if romva asks, the authenticator code; only the session is kept (`%USERPROFILE%\.betau-upload.json`,
+  never the password, never in this folder), so later runs ask nothing. Another server: `upload.bat http://localhost:4000`
+  or `ROMVA_URL`.
 - **Making a release:** double-click `build.cmd` (or `node tools/build.mjs`). It empties `production/` and writes
   `production/betaU/` (the built extension, for chrome://extensions → Load unpacked) and
   `production/betaU-<version>.zip`: only the extension's own files (the manifest, scripts, pages, styles, icons), the
