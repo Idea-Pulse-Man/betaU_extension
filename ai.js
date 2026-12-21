@@ -160,6 +160,65 @@ async function askInTab(tabId, task) {
   });
   await chrome.scripting.executeScript({ target: { tabId }, files: ['lib/ai-ask.js'] });
   await chrome.scripting.executeScript({ target: { tabId }, func: (t) => void window.__betaUAsk(t), args: [task] });
+  if (String(task.message || '').includes('===END===')) await chrome.scripting.executeScript({ target: { tabId }, func: watchEndLine, args: [task.id, END_LINE_HOLD_MS] });
+}
+
+/**
+ * 3.0.1 (user 2026-12-21, "again same mistake"): a proposal step's ChatGPT window kept its whole
+ * answer, ===END=== line and end buttons on screen for minutes and betaU never took it (lib/ai-ask.js,
+ * altv's copy, saw no end). This watcher in the same window takes an answer whose ===END=== line
+ * is there and has held still END_LINE_HOLD_MS, and says what the page showed, so the log tells why ai-ask missed it.
+ */
+const END_LINE_HOLD_MS = 8000;
+function watchEndLine(taskId, holdMs) {
+  if (window.__betaUEndWatch === taskId) return;
+  window.__betaUEndWatch = taskId;
+  const lastReply = () => {
+    const replies = document.querySelectorAll('[data-message-author-role="assistant"], model-response, [data-testid="assistant-message"], .font-claude-response, .ds-markdown');
+    const last = replies[replies.length - 1];
+    return last ? last.innerText || '' : '';
+  };
+  const label = (b) => `${b.getAttribute('aria-label') || ''} ${b.getAttribute('data-testid') || ''}`.trim();
+  let seen = '';
+  let since = 0;
+  const timer = setInterval(() => {
+    if (window.__betaUEndWatch !== taskId) return clearInterval(timer);
+    const text = lastReply();
+    if (!/===END===/.test(text)) {
+      seen = '';
+      return;
+    }
+    if (text !== seen) {
+      seen = text;
+      since = Date.now();
+      return;
+    }
+    if (Date.now() - since < holdMs) return;
+    clearInterval(timer);
+    const buttons = Array.from(document.querySelectorAll('button'));
+    const stop = buttons.filter((b) => /\bstop\b/i.test(label(b))).map(label).slice(0, 3);
+    const heading = /(^|\n)\s*ChatGPT said:?\s*(\n|$)/i.test(document.body.innerText || '');
+    try {
+      const sent = chrome.runtime.sendMessage({ type: 'betaU:ai-end-line', taskId, answer: text, page: { shown: document.visibilityState, focused: document.hasFocus(), stop, heading } });
+      if (sent && typeof sent.catch === 'function') sent.catch(() => {});
+    } catch {
+      // Cut off from betaU (reloaded): nothing to tell.
+    }
+  }, 1000);
+}
+
+/** The watcher's answer: taken when the search is still open (ai-ask did not hand it in first). */
+async function endLineSeen({ taskId, answer, page = {} }) {
+  const state = await aiStateById(taskId);
+  if (!state || typeof answer !== 'string') return;
+  const what = state.kind === 'proposal' ? `proposal step ${state.step ?? '?'}` : 'the answer';
+  const why = [
+    `page ${page.shown || '?'}${page.focused ? ' and focused' : ''}`,
+    page.stop?.length ? `a Stop button was still there (${page.stop.join('; ')})` : 'no Stop button',
+    page.heading === false ? 'no "ChatGPT said" heading' : null,
+  ].filter(Boolean);
+  await log('ai', `${aiName(state.site)}: ${what} ended with ===END=== but was not taken; taken now (${why.join(', ')}).`);
+  await finishAiTask({ taskId, answer });
 }
 
 /**
@@ -674,7 +733,19 @@ async function finishPreSave(state, { answer, error, unavailable }) {
 }
 
 /** The tab's answer (or why there is none), to romva. Not the JSON asked for: asked once more, in a new chat. */
-async function finishAiTask({ taskId, answer, error, unavailable = false }) {
+// 3.0.1: ai-ask and the ===END=== watcher can hand in the same answer: only the first goes to romva.
+const finishing = new Set();
+async function finishAiTask(end) {
+  if (finishing.has(end.taskId)) return;
+  finishing.add(end.taskId);
+  try {
+    return await finishAiTaskOnce(end);
+  } finally {
+    finishing.delete(end.taskId);
+  }
+}
+
+async function finishAiTaskOnce({ taskId, answer, error, unavailable = false }) {
   const state = await aiStateWhere((s) => s.taskId === taskId);
   if (!state) return;
   if (answer !== undefined && state.kind !== 'proposal') answer = unwrapAnswer(answer);
@@ -801,6 +872,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return false;
     case 'betaU:ai-note':
       void log('ai', message.text);
+      return false;
+    case 'betaU:ai-end-line':
+      void endLineSeen(message);
       return false;
     case 'betaU:ai-task':
       // `auto` (1.8.3): Run all's later proposal steps, handed over by the page: a window that does not take the focus.
