@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "betaU",
-  "version": "2.9.3",
+  "version": "2.9.4",
   "description": "romva.space Upwork scraper: saves Upwork jobs (title, description, pay, client) to your romva account, one at a time or by watching a search page; asks an AI in a new window for a search you start on romva, and for romva's quick find after each saved job; sends a proposal email you apply with on romva from the Gmail or Outlook signed in in this Chrome.",
   "permissions": [
     "webRequest",
