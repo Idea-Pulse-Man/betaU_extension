@@ -244,6 +244,8 @@ function noteAuth(alias, auth, tenant) {
       const { gqlAuth = {} } = await session.get({ gqlAuth: {} });
       // 2.9.0: since = when this sign-in was first seen (on any request), to learn how long one lasts.
       const same = Object.values(gqlAuth).find((x) => x && x.auth === auth);
+      // 2.9.1: a sign-in not seen before: what came just before it is noted (names only).
+      if (!same) void noteRenewal('new sign-in', { by: alias });
       gqlAuth[alias] = { auth, tenant: tenant || null, at: Date.now(), since: same ? same.since || same.at : Date.now() };
       const keys = Object.keys(gqlAuth).sort((a, b) => gqlAuth[b].at - gqlAuth[a].at);
       for (const key of keys.slice(AUTH_MAX)) delete gqlAuth[key];
@@ -316,6 +318,61 @@ async function signInInfo() {
   const since = newest.since || newest.at;
   const exp = jwtExp(newest.auth);
   return { noted: true, since, expiresAt: exp || (life ? since + life : null), by: exp ? 'token' : life ? 'learned' : null, life, samples: sorted.length };
+}
+
+// ------------------------------------------------------------------ how the page renews its sign-in (2.9.1, PLAN.md §5 3B)
+
+/*
+ * To renew the sign-in with no search at all, betaU must know the request the Upwork page uses to
+ * renew it. This learns it: every Upwork request's path (GraphQL with its alias), method, status and
+ * the NAMES of the cookies its answer sets are kept in the worker's memory for a minute (no address
+ * values, no headers, no cookie values, no tokens). When the page sends a sign-in not seen before,
+ * or an answer sets a sign-in cookie, the requests of the 20 seconds before are kept in local
+ * `signInRenewals` (the last 20), with what betaU had just done to the page. Claude reads it from
+ * disk to build the renewal.
+ */
+const TRAIL_MS = 20_000;
+const SIGN_IN_COOKIE = /token|oauth|auth|sess|_vt|refresh|login/i;
+const trail = [];
+const renewalSeen = {};
+const pathOf = (url) => {
+  try {
+    const u = new URL(url);
+    const alias = u.searchParams.get('alias');
+    return `${u.host === 'www.upwork.com' ? '' : u.host}${u.pathname}${alias ? `?alias=${alias}` : ''}`.slice(0, 160);
+  } catch {
+    return '';
+  }
+};
+
+chrome.webRequest.onHeadersReceived.addListener(
+  (d) => {
+    if (/\.(?:js|mjs|css|png|jpe?g|gif|svg|woff2?|ttf|ico|webp|avif|map|mp4|webm)(?:[?#]|$)/i.test(d.url)) return;
+    const cookies = (d.responseHeaders || []).filter((h) => h.name.toLowerCase() === 'set-cookie').map((h) => String(h.value || '').split('=')[0].trim()).filter(Boolean);
+    trail.push({ at: Date.now(), method: d.method, path: pathOf(d.url), type: d.type, status: d.statusCode, tab: d.tabId, cookies });
+    const cut = Date.now() - 3 * TRAIL_MS;
+    while (trail.length && (trail[0].at < cut || trail.length > 400)) trail.shift();
+    const signInCookies = cookies.filter((n) => SIGN_IN_COOKIE.test(n));
+    if (signInCookies.length) void noteRenewal('sign-in cookie set', { by: pathOf(d.url), method: d.method, status: d.statusCode, type: d.type, cookies: signInCookies });
+  },
+  { urls: ['https://www.upwork.com/*', 'https://*.upwork.com/*'] },
+  ['responseHeaders', 'extraHeaders'],
+);
+
+/** One renewal seen: the requests just before it, kept (the same kind from the same request: once in 10 min). */
+async function noteRenewal(kind, info) {
+  const key = `${kind}|${info.by || ''}|${(info.cookies || []).join(',')}`;
+  if (renewalSeen[key] && Date.now() - renewalSeen[key] < 10 * 60_000) return;
+  renewalSeen[key] = Date.now();
+  const now = Date.now();
+  const before = trail
+    .filter((e) => e.at >= now - TRAIL_MS)
+    .slice(-30)
+    .map((e) => ({ ago: Math.round((now - e.at) / 100) / 10, m: e.method, p: e.path, s: e.status, t: e.type, ...(e.tab < 0 ? { worker: true } : {}), ...(e.cookies.some((n) => SIGN_IN_COOKIE.test(n)) ? { c: e.cookies.filter((n) => SIGN_IN_COOKIE.test(n)).slice(0, 8) } : {}) }));
+  const did = typeof lastPageAction === 'object' && lastPageAction && now - lastPageAction.at < 60_000 ? { betaU: lastPageAction.what, ago: Math.round((now - lastPageAction.at) / 1000) } : null;
+  const { signInRenewals = [] } = await local.get({ signInRenewals: [] });
+  signInRenewals.unshift({ at: now, kind, ...info, ...(did ? { did } : {}), before });
+  await local.set({ signInRenewals: signInRenewals.slice(0, 20) });
 }
 
 /** The page's own sign-ins, the ones its `aliases` requests used first: [{ label, auth, tenant }]. */

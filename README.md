@@ -331,6 +331,11 @@ again in place just before. If that gave no new sign-in, betaU stops renewing ea
 checks by the API and those that went the page's way, and Keep watching's restarts; the panel shows the sign-in's age
 and expected end.
 
+2.9.1, learning how the page renews its sign-in (PLAN.md section 5 3B): each Upwork request's path (a GraphQL one
+with its alias), method, status and the names of the cookies its answer sets stay a minute in the worker's memory.
+When the page sends a sign-in not seen before, or an answer sets a sign-in cookie, the 20 seconds before are kept in
+`chrome.storage.local` `signInRenewals` (the last 20). No address values, headers, cookie values or tokens are kept.
+
 ## An API watch reads with betaU's own queries (2.0.6)
 
 After the live test passed (50 jobs, a job in full with 28 of 33 details, the client's name from the reviews), a

@@ -996,8 +996,12 @@ async function refreshWatched(tabId) {
   await refreshPage(tabId, refreshMethod);
 }
 
+/** 2.9.1: what betaU last did to a watched page, for learning how the page renews its sign-in (gql.js). */
+let lastPageAction = null;
+
 /** The watched page loaded again by this method ('page' or 'soft'); the tab gone: the watch stops. */
 async function refreshPage(tabId, refreshMethod) {
+  lastPageAction = { what: refreshMethod === 'soft' ? 'searched again in place' : 'reloaded the page', at: Date.now() };
   await mutate((ws) => {
     if (ws[tabId]) ws[tabId].shownAt = Date.now();
   });
