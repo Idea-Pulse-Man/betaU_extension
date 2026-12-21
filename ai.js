@@ -181,6 +181,8 @@ function watchEndLine(taskId, holdMs) {
   const label = (b) => `${b.getAttribute('aria-label') || ''} ${b.getAttribute('data-testid') || ''}`.trim();
   let seen = '';
   let since = 0;
+  let sentAt = 0;
+  let sends = 0;
   const timer = setInterval(() => {
     if (window.__betaUEndWatch !== taskId) return clearInterval(timer);
     const text = lastReply();
@@ -194,15 +196,20 @@ function watchEndLine(taskId, holdMs) {
       return;
     }
     if (Date.now() - since < holdMs) return;
-    clearInterval(timer);
+    // 3.0.2: sent again every 15 s while this window is open (one send could be lost); betaU closes it once taken.
+    if (sentAt && Date.now() - sentAt < 15_000) return;
+    sentAt = Date.now();
+    sends += 1;
+    document.documentElement.setAttribute('data-betau-end-sent', String(sends));
     const buttons = Array.from(document.querySelectorAll('button'));
     const stop = buttons.filter((b) => /\bstop\b/i.test(label(b))).map(label).slice(0, 3);
     const heading = /(^|\n)\s*ChatGPT said:?\s*(\n|$)/i.test(document.body.innerText || '');
     try {
-      const sent = chrome.runtime.sendMessage({ type: 'betaU:ai-end-line', taskId, answer: text, page: { shown: document.visibilityState, focused: document.hasFocus(), stop, heading } });
+      const sent = chrome.runtime.sendMessage({ type: 'betaU:ai-end-line', taskId, answer: text, page: { shown: document.visibilityState, focused: document.hasFocus(), stop, heading, sends } });
       if (sent && typeof sent.catch === 'function') sent.catch(() => {});
     } catch {
       // Cut off from betaU (reloaded): nothing to tell.
+      clearInterval(timer);
     }
   }, 1000);
 }
@@ -211,11 +218,15 @@ function watchEndLine(taskId, holdMs) {
 async function endLineSeen({ taskId, answer, page = {} }) {
   const state = await aiStateById(taskId);
   if (!state || typeof answer !== 'string') return;
+  // A hand-in of this search is going now (ai-ask's, or an earlier send): the window sends again in 15 s.
+  const since = finishing.get(taskId);
+  if (since && Date.now() - since < FINISH_HOLD_MS) return;
   const what = state.kind === 'proposal' ? `proposal step ${state.step ?? '?'}` : 'the answer';
   const why = [
     `page ${page.shown || '?'}${page.focused ? ' and focused' : ''}`,
     page.stop?.length ? `a Stop button was still there (${page.stop.join('; ')})` : 'no Stop button',
     page.heading === false ? 'no "ChatGPT said" heading' : null,
+    page.sends > 1 ? `sent ${page.sends} times by the window` : null,
   ].filter(Boolean);
   await log('ai', `${aiName(state.site)}: ${what} ended with ===END=== but was not taken; taken now (${why.join(', ')}).`);
   await finishAiTask({ taskId, answer });
@@ -734,15 +745,46 @@ async function finishPreSave(state, { answer, error, unavailable }) {
 
 /** The tab's answer (or why there is none), to romva. Not the JSON asked for: asked once more, in a new chat. */
 // 3.0.1: ai-ask and the ===END=== watcher can hand in the same answer: only the first goes to romva.
-const finishing = new Set();
+// 3.0.2: one that has waited over a minute no longer holds the others back (a hand-in that hung
+// blocked the watcher's for good, and the window sat with its answer).
+const finishing = new Map();
+const FINISH_HOLD_MS = 60_000;
 async function finishAiTask(end) {
-  if (finishing.has(end.taskId)) return;
-  finishing.add(end.taskId);
+  const since = finishing.get(end.taskId);
+  if (since && Date.now() - since < FINISH_HOLD_MS) return;
+  const mine = Date.now();
+  finishing.set(end.taskId, mine);
   try {
     return await finishAiTaskOnce(end);
   } finally {
-    finishing.delete(end.taskId);
+    if (finishing.get(end.taskId) === mine) finishing.delete(end.taskId);
   }
+}
+
+/**
+ * 3.0.2: the answer to romva, with a time limit and two more tries (2026-12-21: step 3's window sat with
+ * its ===END=== answer and nothing in the log). A 409 means romva has the search ended already
+ * (an earlier try got there): taken.
+ */
+const HANDIN_TIMEOUT_MS = 25_000;
+async function handIn(taskId, answer) {
+  let last = null;
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    const began = Date.now();
+    try {
+      const result = await api(`/api/upwork/ai-tasks/${taskId}/answer`, { method: 'POST', body: { answer }, timeoutMs: HANDIN_TIMEOUT_MS });
+      const took = Math.round((Date.now() - began) / 1000);
+      if (attempt > 1 || took >= 10) await log('info', `romva took the answer after ${took} s${attempt > 1 ? ` (try ${attempt})` : ''}.`);
+      return result;
+    } catch (error) {
+      if (error?.status === 409) return { done: true, status: 'already' };
+      if (error?.status && error.status < 500) throw error;
+      last = error?.name === 'TimeoutError' ? new Error(`romva did not answer in ${HANDIN_TIMEOUT_MS / 1000} s`) : error;
+      await log('error', `Handing the answer to romva: ${last.message}${attempt < 3 ? '; trying again' : ''}.`);
+      if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 3000));
+    }
+  }
+  throw last;
 }
 
 async function finishAiTaskOnce({ taskId, answer, error, unavailable = false }) {
@@ -761,7 +803,7 @@ async function finishAiTaskOnce({ taskId, answer, error, unavailable = false }) 
     return;
   }
   try {
-    const result = await api(`/api/upwork/ai-tasks/${taskId}/answer`, { method: 'POST', body: { answer } });
+    const result = await handIn(taskId, answer);
     if (result && result.again && result.question) {
       await log('ai', `${aiName(state.site)}: ${state.kind === 'proposal' ? 'the answer had no proposal text' : 'the answer was not the JSON asked for'}. Asking once more.`);
       await setAiState({ ...state, askedAt: Date.now(), nudged: 0 });
@@ -912,6 +954,10 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
         ended = true;
         continue;
       }
+      if (await endLineStuck(state)) {
+        ended = true;
+        continue;
+      }
       await nudgeWindow(state);
       continue;
     }
@@ -943,6 +989,52 @@ async function endLate(state) {
   const seen = now.tabId ? await windowSnapshot(now.tabId) : '';
   if (seen) await log('ai', `${aiName(now.site)} at ${limitOf(now) / 60_000} minutes${now.local ? ` (${now.item?.job?.title || 'a job'})` : ''}: ${seen}`);
   await endAiTask(now, `${aiName(now.site)} did not answer in ${limitOf(now) / 60_000} minutes.`);
+}
+
+/**
+ * 3.0.2, every minute: a proposal step whose ===END=== answer is on the page, with no Stop button, and the
+ * same as a minute ago, is taken by betaU itself (the window's own hand-ins did not get through). The log
+ * says how many times the window had sent it, which tells a lost message from a missed end.
+ */
+async function endLineStuck(state) {
+  if (state.kind !== 'proposal' || !state.tabId) return false;
+  let page = null;
+  try {
+    const [{ result } = {}] = await chrome.scripting.executeScript({
+      target: { tabId: state.tabId },
+      func: () => {
+        const replies = document.querySelectorAll('[data-message-author-role="assistant"], model-response, [data-testid="assistant-message"], .font-claude-response, .ds-markdown');
+        const last = replies[replies.length - 1];
+        const label = (b) => `${b.getAttribute('aria-label') || ''} ${b.getAttribute('data-testid') || ''}`;
+        return {
+          text: last ? last.innerText || '' : '',
+          stop: Array.from(document.querySelectorAll('button')).some((b) => /\bstop\b/i.test(label(b))),
+          sends: Number(document.documentElement.getAttribute('data-betau-end-sent') || 0),
+          shown: document.visibilityState,
+        };
+      },
+    });
+    page = result || null;
+  } catch {
+    return false;
+  }
+  if (!page || !/===END===/.test(page.text) || page.stop) return false;
+  const mark = `${page.text.length}:${page.text.slice(-200)}`;
+  const now = await aiStateById(state.taskId);
+  if (!now) return false;
+  if (now.endMark !== mark) {
+    await setAiState({ ...now, endMark: mark });
+    return false;
+  }
+  const since = finishing.get(state.taskId);
+  const handing = since ? `, a hand-in started ${Math.round((Date.now() - since) / 1000)} s ago` : '';
+  await log(
+    'ai',
+    `${aiName(state.site)}: proposal step ${state.step ?? '?'} sat a minute with its ===END=== answer (page ${page.shown}, the window sent it ${page.sends} time(s)${handing}); taken now.`,
+  );
+  finishing.delete(state.taskId);
+  await finishAiTask({ taskId: state.taskId, answer: page.text });
+  return true;
 }
 
 /** The AI's last answer as the page shows it (a code block's JSON first; `whole`: all its text), '' when none. */
@@ -1046,7 +1138,7 @@ async function windowSnapshot(tabId) {
 /** romva's search has ended without betaU (the user pressed Stop): romva answers 409 (or 404: gone). */
 async function stoppedOnRomva(state) {
   try {
-    await api(`/api/upwork/ai-tasks/${encodeURIComponent(state.taskId)}?peek=1`);
+    await api(`/api/upwork/ai-tasks/${encodeURIComponent(state.taskId)}?peek=1`, { timeoutMs: 20_000 });
     return false;
   } catch (error) {
     return error?.status === 409 || error?.status === 404;

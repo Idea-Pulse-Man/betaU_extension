@@ -36,7 +36,7 @@ function area() {
   };
 }
 
-function worker({ backup }) {
+function worker({ backup, answerFails = 0 }) {
   const listeners = {};
   const calls = [];
   const windows = [];
@@ -106,6 +106,10 @@ function worker({ backup }) {
       return reply({ created: 1, jobs: body.jobs.map((j) => ({ id: j.upworkId })) });
     }
     if (path === '/api/upwork/ai-tasks/next') return reply({ task: null });
+    if (path.endsWith('/answer') && answerFails > 0) {
+      answerFails -= 1;
+      return reply({}, 502);
+    }
     const task = path.match(/^\/api\/upwork\/ai-tasks\/(p\d+)$/);
     if (task) return reply({ id: task[1], site: 'chatgpt', auto: false, kind: 'proposal', step: 2, question: `Q ${task[1]}`, webSearch: false, status: 'waiting' });
     return reply({});
@@ -120,6 +124,7 @@ function worker({ backup }) {
     structuredClone,
     setTimeout: (fn, ms) => setTimeout(fn, Math.min(ms, 50)).unref?.(),
     clearTimeout,
+    AbortSignal,
     setInterval: () => 0,
     clearInterval: () => undefined,
     TextEncoder,
@@ -238,4 +243,14 @@ test('3.0.0: two proposal steps on ChatGPT run at once, each in its own window',
   assert.deepEqual(w.asked.map((a) => a.task.id).sort(), ['p1', 'p2']);
   await w.message({ type: 'betaU:ai-answer', taskId: 'p1', answer: '===BEGIN===\nHi\n===END===' });
   assert.deepEqual(open.map((x) => Boolean(x.closed)), [true, false]);
+});
+
+test('3.0.2: a hand-in romva fails is tried again, and the window closes', async () => {
+  const w = worker({ backup: null, answerFails: 1 });
+  await settle();
+  await w.message({ type: 'betaU:ai-task', taskId: 'p1' });
+  await w.message({ type: 'betaU:ai-answer', taskId: 'p1', answer: '===BEGIN===\nHi\n===END===' });
+  for (let i = 0; i < 20 && !w.windows[0].closed; i += 1) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(w.windows[0].closed, true);
+  assert.ok(w.local.data.log.some((e) => /trying again/.test(e.text)));
 });

@@ -261,10 +261,13 @@ async function newerBetaU() {
   return latestBetaU && newerVersion(latestBetaU, chrome.runtime.getManifest().version) ? latestBetaU : null;
 }
 
-async function request(server, token, path, { method = 'GET', body } = {}) {
+async function request(server, token, path, { method = 'GET', body, timeoutMs = 0 } = {}) {
   const copy = await copyOf();
+  // 3.0.2: a call that may not wait for ever (Chrome stops betaU's worker when an answer takes over 30 s).
+  const signal = timeoutMs ? AbortSignal.timeout(timeoutMs) : undefined;
   const res = await fetch(`${server}${path}`, {
     method,
+    signal,
     credentials: 'omit',
     // The version: romva's study log notes which betaU sent a job. The copy (2.7.0): whose download this is.
     headers: {
