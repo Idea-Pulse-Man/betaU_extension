@@ -160,7 +160,11 @@ async function askInTab(tabId, task) {
   });
   await chrome.scripting.executeScript({ target: { tabId }, files: ['lib/ai-ask.js'] });
   await chrome.scripting.executeScript({ target: { tabId }, func: (t) => void window.__betaUAsk(t), args: [task] });
-  if (String(task.message || '').includes('===END===')) await chrome.scripting.executeScript({ target: { tabId }, func: watchEndLine, args: [task.id, END_LINE_HOLD_MS] });
+  if (String(task.message || '').includes('===END===')) {
+    // 3.0.4: in every frame, with the reader that does not need ChatGPT's element names (lib/end-read.js).
+    await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: ['lib/end-read.js'] });
+    await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: watchEndLine, args: [task.id, END_LINE_HOLD_MS] });
+  }
 }
 
 /**
@@ -173,19 +177,15 @@ const END_LINE_HOLD_MS = 8000;
 function watchEndLine(taskId, holdMs) {
   if (window.__betaUEndWatch === taskId) return;
   window.__betaUEndWatch = taskId;
-  const lastReply = () => {
-    const replies = document.querySelectorAll('[data-message-author-role="assistant"], li[data-message-role="assistant"], li[data-message-role="assistant"] [data-assistant-markdown-root], model-response, [data-testid="assistant-message"], .font-claude-response, .ds-markdown');
-    const last = replies[replies.length - 1];
-    return last ? last.innerText || '' : '';
-  };
-  const label = (b) => `${b.getAttribute('aria-label') || ''} ${b.getAttribute('data-testid') || ''}`.trim();
   let seen = '';
   let since = 0;
   let sentAt = 0;
   let sends = 0;
   const timer = setInterval(() => {
     if (window.__betaUEndWatch !== taskId) return clearInterval(timer);
-    const text = lastReply();
+    if (typeof window.__betaUEndRead !== 'function') return;
+    const read = window.__betaUEndRead();
+    const text = read.text;
     if (!/===END===/.test(text)) {
       seen = '';
       return;
@@ -201,13 +201,10 @@ function watchEndLine(taskId, holdMs) {
     sentAt = Date.now();
     sends += 1;
     document.documentElement.setAttribute('data-betau-end-sent', String(sends));
-    const buttons = Array.from(document.querySelectorAll('button'));
-    // ChatGPT's lightweight page: its Send/Stop button is read by its stop icon, not its label.
-    const stopIcon = (b) => b.querySelector('[data-composer-stop-icon]');
-    const stop = buttons.filter((b) => (stopIcon(b) ? !stopIcon(b).hidden : /\bstop\b/i.test(label(b)))).map(label).slice(0, 3);
     const heading = /(^|\n)\s*ChatGPT said:?\s*(\n|$)/i.test(document.body.innerText || '');
     try {
-      const sent = chrome.runtime.sendMessage({ type: 'betaU:ai-end-line', taskId, answer: text, page: { shown: document.visibilityState, focused: document.hasFocus(), stop, heading, sends } });
+      const page = { shown: document.visibilityState, focused: document.hasFocus(), stop: read.stop, heading, sends, how: read.how, diag: sends === 1 ? read.diag : '' };
+      const sent = chrome.runtime.sendMessage({ type: 'betaU:ai-end-line', taskId, answer: text, page });
       if (sent && typeof sent.catch === 'function') sent.catch(() => {});
     } catch {
       // Cut off from betaU (reloaded): nothing to tell.
@@ -226,9 +223,11 @@ async function endLineSeen({ taskId, answer, page = {} }) {
   const what = state.kind === 'proposal' ? `proposal step ${state.step ?? '?'}` : 'the answer';
   const why = [
     `page ${page.shown || '?'}${page.focused ? ' and focused' : ''}`,
-    page.stop?.length ? `a Stop button was still there (${page.stop.join('; ')})` : 'no Stop button',
+    page.stop ? 'a Stop button was still there' : 'no Stop button',
     page.heading === false ? 'no "ChatGPT said" heading' : null,
     page.sends > 1 ? `sent ${page.sends} times by the window` : null,
+    page.how ? `read from the ${page.how}` : null,
+    page.diag ? `page: ${page.diag}` : null,
   ].filter(Boolean);
   await log('ai', `${aiName(state.site)}: ${what} ended with ===END=== but was not taken; taken now (${why.join(', ')}).`);
   await finishAiTask({ taskId, answer });
@@ -981,53 +980,62 @@ async function endLate(state) {
   // 2.9.6: a proposal step's too, when its ===END=== line is there (a long answer whose end was missed).
   if (now.tabId) {
     const proposal = now.kind === 'proposal';
-    const reply = proposal ? await lastReply(now.tabId, true) : unwrapAnswer(await lastReply(now.tabId));
+    // 3.0.4: a proposal's by lib/end-read.js (all frames, also from the page's text).
+    const reply = proposal ? (await readEndInTab(now.tabId))?.text || '' : unwrapAnswer(await lastReply(now.tabId));
     if (proposal ? /===END===/.test(reply) : now.kind === 'linkedin' ? looksLikePeople(reply) : Boolean(answerObject(reply))) {
       await log('ai', `${aiName(now.site)} at ${limitOf(now) / 60_000} minutes${now.local ? ` (${now.item?.job?.title || 'a job'})` : ''}: its whole answer was on the page; taken.`);
       await finishAiTask({ taskId: now.taskId, answer: reply });
       return;
     }
   }
-  const seen = now.tabId ? await windowSnapshot(now.tabId) : '';
+  let seen = now.tabId ? await windowSnapshot(now.tabId) : '';
+  // 3.0.4: how the page is built, so a page betaU cannot read shows ChatGPT's new names in the log.
+  if (seen && now.kind === 'proposal') {
+    const page = await readEndInTab(now.tabId, true);
+    if (page && page.diag) seen += `; page: ${page.diag}`;
+  }
   if (seen) await log('ai', `${aiName(now.site)} at ${limitOf(now) / 60_000} minutes${now.local ? ` (${now.item?.job?.title || 'a job'})` : ''}: ${seen}`);
   await endAiTask(now, `${aiName(now.site)} did not answer in ${limitOf(now) / 60_000} minutes.`);
 }
 
 /**
- * 3.0.2, every minute: a proposal step whose ===END=== answer is on the page, with no Stop button, and the
- * same as a minute ago, is taken by betaU itself (the window's own hand-ins did not get through). The log
- * says how many times the window had sent it, which tells a lost message from a missed end.
+ * 3.0.4: a window's ===END=== answer as lib/end-read.js finds it, from every frame:
+ * { text, how, stop, complete, diag, sends, shown }, or null when the page cannot be read.
+ */
+async function readEndInTab(tabId, withDiag = false) {
+  try {
+    await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: ['lib/end-read.js'] });
+    const frames = await chrome.scripting.executeScript({
+      target: { tabId, allFrames: true },
+      args: [withDiag],
+      func: (diag) => {
+        const read = window.__betaUEndRead ? window.__betaUEndRead(diag) : { text: '', stop: false, how: '', diag: '' };
+        return { ...read, sends: Number(document.documentElement.getAttribute('data-betau-end-sent') || 0), shown: document.visibilityState };
+      },
+    });
+    const results = frames.map((f) => f && f.result).filter(Boolean);
+    const page = results.find((r) => /===END===/.test(r.text)) || results[0] || null;
+    if (page) {
+      page.sends = results.reduce((n, r) => n + (r.sends || 0), 0);
+      if (withDiag) page.diag = results.map((r) => r.diag).filter(Boolean).join(' | ');
+    }
+    return page;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 3.0.2, every minute: a proposal step whose ===END=== answer is on the page and the same as a minute
+ * ago is taken by betaU itself (the window's own hand-ins did not get through). The log says how many
+ * times the window had sent it, which tells a lost message from a missed end.
  */
 async function endLineStuck(state) {
   if (state.kind !== 'proposal' || !state.tabId) return false;
-  let page = null;
-  try {
-    const [{ result } = {}] = await chrome.scripting.executeScript({
-      target: { tabId: state.tabId },
-      func: () => {
-        const replies = document.querySelectorAll('[data-message-author-role="assistant"], li[data-message-role="assistant"], li[data-message-role="assistant"] [data-assistant-markdown-root], model-response, [data-testid="assistant-message"], .font-claude-response, .ds-markdown');
-        const last = replies[replies.length - 1];
-        const label = (b) => `${b.getAttribute('aria-label') || ''} ${b.getAttribute('data-testid') || ''}`;
-        return {
-          text: last ? last.innerText || '' : '',
-          // ChatGPT's lightweight page: a finished answer is marked data-message-complete, and its
-          // Send/Stop button is read by its stop icon, not its label.
-          stop:
-            !last?.closest?.('li[data-message-role="assistant"]')?.hasAttribute('data-message-complete') &&
-            Array.from(document.querySelectorAll('button')).some((b) => {
-              const icon = b.querySelector('[data-composer-stop-icon]');
-              return icon ? !icon.hidden : /\bstop\b/i.test(label(b));
-            }),
-          sends: Number(document.documentElement.getAttribute('data-betau-end-sent') || 0),
-          shown: document.visibilityState,
-        };
-      },
-    });
-    page = result || null;
-  } catch {
-    return false;
-  }
-  if (!page || !/===END===/.test(page.text) || page.stop) return false;
+  const page = await readEndInTab(state.tabId);
+  // 3.0.4: a Stop button no longer holds it back: the ===END=== line is the answer's last, and the
+  // text has to stay the same a whole minute (2026-12-21: the signed-in page showed a Stop for 10 minutes).
+  if (!page || !/===END===/.test(page.text)) return false;
   const mark = `${page.text.length}:${page.text.slice(-200)}`;
   const now = await aiStateById(state.taskId);
   if (!now) return false;
@@ -1039,7 +1047,7 @@ async function endLineStuck(state) {
   const handing = since ? `, a hand-in started ${Math.round((Date.now() - since) / 1000)} s ago` : '';
   await log(
     'ai',
-    `${aiName(state.site)}: proposal step ${state.step ?? '?'} sat a minute with its ===END=== answer (page ${page.shown}, the window sent it ${page.sends} time(s)${handing}); taken now.`,
+    `${aiName(state.site)}: proposal step ${state.step ?? '?'} sat a minute with its ===END=== answer (page ${page.shown}, the window sent it ${page.sends} time(s)${handing}${page.stop ? ', a Stop button showed' : ''}, read from the ${page.how}${page.diag ? `; page: ${page.diag}` : ''}); taken now.`,
   );
   finishing.delete(state.taskId);
   await finishAiTask({ taskId: state.taskId, answer: page.text });
@@ -1053,7 +1061,7 @@ async function lastReply(tabId, whole = false) {
       target: { tabId },
       args: [whole],
       func: (all) => {
-        const replies = document.querySelectorAll('model-response, [data-message-author-role="assistant"], li[data-message-role="assistant"], li[data-message-role="assistant"] [data-assistant-markdown-root], [data-testid="assistant-message"], .font-claude-response, .ds-markdown');
+        const replies = document.querySelectorAll('model-response, [data-message-author-role="assistant"], [data-message-role="assistant"], [data-message-role="assistant"] [data-assistant-markdown-root], [data-testid="assistant-message"], .font-claude-response, .ds-markdown');
         const last = replies[replies.length - 1];
         if (!last) return '';
         if (all) return last.innerText || '';
@@ -1083,7 +1091,7 @@ async function nudgeWindow(state) {
       func: (mayResend) => {
         document.dispatchEvent(new Event('betau-render-pump'));
         if (!mayResend) return null;
-        const asked = document.querySelectorAll('user-query, [data-message-author-role="user"], li[data-message-role="user"], [data-testid="user-message"]').length;
+        const asked = document.querySelectorAll('user-query, [data-message-author-role="user"], [data-message-role="user"], [data-testid="user-message"]').length;
         const box = document.querySelector('rich-textarea [contenteditable="true"], #prompt-textarea, div.ProseMirror[contenteditable="true"], [contenteditable="true"][role="textbox"], textarea');
         const held = box ? String(box.value ?? box.innerText ?? '').trim().length : 0;
         if (asked || held < 200) return null;
@@ -1120,18 +1128,20 @@ async function windowSnapshot(tabId) {
       target: { tabId },
       func: () => {
         const flat = (text) => String(text || '').replace(/\s+/g, ' ').trim();
-        const replies = document.querySelectorAll('model-response, [data-message-author-role="assistant"], li[data-message-role="assistant"], li[data-message-role="assistant"] [data-assistant-markdown-root], [data-testid="assistant-message"], .font-claude-response, .ds-markdown');
-        const asked = document.querySelectorAll('user-query, [data-message-author-role="user"], li[data-message-role="user"], [data-testid="user-message"]');
+        const replies = document.querySelectorAll('model-response, [data-message-author-role="assistant"], [data-message-role="assistant"], [data-message-role="assistant"] [data-assistant-markdown-root], [data-testid="assistant-message"], .font-claude-response, .ds-markdown');
+        const asked = document.querySelectorAll('user-query, [data-message-author-role="user"], [data-message-role="user"], [data-testid="user-message"]');
         const last = replies[replies.length - 1];
         const box = document.querySelector('rich-textarea [contenteditable="true"], #prompt-textarea, [contenteditable="true"][role="textbox"], div.ProseMirror[contenteditable="true"], textarea');
         const boxText = box ? flat(box.value ?? box.innerText) : '';
         const label = (b) => `${b.getAttribute('aria-label') || ''} ${b.getAttribute('data-testid') || ''}`;
         const stop = Array.from(document.querySelectorAll('button')).some((b) => {
           const icon = b.querySelector('[data-composer-stop-icon]');
-          return icon ? !icon.hidden : /\bstop\b/i.test(label(b));
+          if (icon) return !icon.hidden;
+          if (b.hasAttribute('data-stop-label')) return b.getAttribute('aria-label') === b.getAttribute('data-stop-label');
+          return /\bstop\b/i.test(label(b));
         });
-        const ended = last ? last.closest('li[data-message-role="assistant"]')?.hasAttribute('data-message-complete') || Array.from((last.closest('li[data-message-role="assistant"]') || last).querySelectorAll('button')).some((b) => /^(copy|redo|good response|bad response|show more options)\b/i.test(label(b).trim())) : false;
-        const answers = new Set(Array.from(replies).map((r) => r.closest('li[data-message-role]') || r)).size;
+        const ended = last ? last.closest('[data-message-role="assistant"]')?.hasAttribute('data-message-complete') || Array.from((last.closest('[data-message-role="assistant"]') || last).querySelectorAll('button')).some((b) => /^(copy|redo|good response|bad response|show more options)\b/i.test(label(b).trim())) : false;
+        const answers = new Set(Array.from(replies).map((r) => r.closest('[data-message-role]') || r)).size;
         return { shown: document.visibilityState, focused: document.hasFocus(), path: location.pathname, asked: asked.length, replies: answers, last: flat(last?.innerText).slice(0, 160), box: boxText.length, stop, ended };
       },
     });
