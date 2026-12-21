@@ -843,9 +843,11 @@ async function endLate(state) {
   const now = await aiStateOf(state.site);
   if (!now || now.taskId !== state.taskId) return;
   // 2.4.0: a whole answer already on the page (its end buttons never drawn) is taken, not lost.
-  if (now.tabId && now.kind !== 'proposal') {
-    const reply = unwrapAnswer(await lastReply(now.tabId));
-    if (now.kind === 'linkedin' ? looksLikePeople(reply) : Boolean(answerObject(reply))) {
+  // 2.9.6: a proposal step's too, when its ===END=== line is there (a long answer whose end was missed).
+  if (now.tabId) {
+    const proposal = now.kind === 'proposal';
+    const reply = proposal ? await lastReply(now.tabId, true) : unwrapAnswer(await lastReply(now.tabId));
+    if (proposal ? /===END===/.test(reply) : now.kind === 'linkedin' ? looksLikePeople(reply) : Boolean(answerObject(reply))) {
       await log('ai', `${aiName(now.site)} at ${limitOf(now) / 60_000} minutes${now.local ? ` (${now.item?.job?.title || 'a job'})` : ''}: its whole answer was on the page; taken.`);
       await finishAiTask({ taskId: now.taskId, answer: reply });
       return;
@@ -856,15 +858,17 @@ async function endLate(state) {
   await endAiTask(now, `${aiName(now.site)} did not answer in ${limitOf(now) / 60_000} minutes.`);
 }
 
-/** The AI's last answer as the page shows it (a code block's JSON first), '' when none. */
-async function lastReply(tabId) {
+/** The AI's last answer as the page shows it (a code block's JSON first; `whole`: all its text), '' when none. */
+async function lastReply(tabId, whole = false) {
   try {
     const [{ result } = {}] = await chrome.scripting.executeScript({
       target: { tabId },
-      func: () => {
+      args: [whole],
+      func: (all) => {
         const replies = document.querySelectorAll('model-response, [data-message-author-role="assistant"], [data-testid="assistant-message"], .font-claude-response, .ds-markdown');
         const last = replies[replies.length - 1];
         if (!last) return '';
+        if (all) return last.innerText || '';
         const block = Array.from(last.querySelectorAll('pre')).map((p) => p.innerText || '').reverse().find((t) => t.includes('{') && t.includes('}'));
         return block || last.innerText || '';
       },
