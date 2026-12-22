@@ -191,6 +191,7 @@ async function readJobFromApi(tabId, entry) {
   if (!r.json) {
     const why = refused(r);
     if (why.slow) throw Object.assign(new Error(why.why), { slow: true });
+    if (why.cloudflare) throw Object.assign(fallback(why.why), { cloudflare: true });
     throw Object.assign(fallback(why.why), { expired: Boolean(why.expired || why.missing) });
   }
   await session.set({ apiUsed: r.used });
@@ -429,7 +430,9 @@ async function upworkCallInPage({ alias, body, want, prefer, own = [] }) {
       } catch {}
       const errors = ((json && json.errors) || []).map((e) => e && e.message).filter(Boolean).slice(0, 2).join('; ');
       tries.push({ label: s.label, status: res.status, ...(errors ? { errors: errors.slice(0, 700) } : {}) });
-      if (!json && /just a moment|cf-chl|challenge-platform|verify you are human/i.test(text.slice(0, 6000))) return { status: res.status, cloudflare: true, tries };
+      // 3.0.5: Cloudflare's check, not a bad sign-in: no other sign-in is tried. Upwork's own check page
+      // ("Challenge - Upwork") is 346,000 characters with Cloudflare's script at its very end (HAR 2026-12-22).
+      if (!json && (res.headers.get('cf-mitigated') === 'challenge' || /just a moment|<title>\s*challenge - upwork|cf-chl|challenge-platform|verify you are human/i.test(text))) return { status: res.status, cloudflare: true, tries };
       const data = json && json.data;
       const has = data && want.split('.').reduce((o, k) => (o && typeof o === 'object' ? o[k] : undefined), data);
       if (res.status === 200 && has) return { status: 200, json, used: s.label, tries };

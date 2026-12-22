@@ -4,6 +4,7 @@
 // known (2026-12-07); the live ones are kept in storage.local `gqlSamples` to check against.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import '../lib/upwork-parse.js';
 import '../lib/upwork-api.js';
 import '../lib/filter.js';
@@ -420,4 +421,27 @@ test("the API's history: Copy reviews gets the freelancers' reviews of the clien
   const none = structuredClone(HISTORY);
   for (const item of none.data.clientWorkHistory.items) delete item.feedbackToClient;
   assert.equal(U.withHistory(U.detailsFrom(AUTH_DETAILS), U.historyFrom(none)).context.freelancerReviews, null);
+});
+
+test("Cloudflare's check on an API request stops at once: no other sign-in is tried (3.0.5)", async () => {
+  const src = readFileSync(new URL('../gql.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const code = src.match(/async function upworkCallInPage[\s\S]*?\n}\n/)[0];
+  const own = [1, 2, 3].map((n) => ({ label: `sign-in ${n}`, auth: `bearer ${n}`, tenant: null }));
+  const ask = async (answer) => {
+    let asked = 0;
+    const fetch = async () => ((asked += 1), answer());
+    const call = new Function('window', 'document', 'fetch', `${code}; return upworkCallInPage;`)({}, { cookie: '' }, fetch);
+    return { out: await call({ alias: 'userJobSearch', body: {}, want: 'search', own }), asked: () => asked };
+  };
+  // Upwork's own check page: its mark is at the very end, after 340,000 characters of fonts.
+  const page = `<html><head><title>Challenge - Upwork</title><style>${'A'.repeat(340_000)}</style><script src="/cdn-cgi/challenge-platform/x"></script></html>`;
+  for (const answer of [() => new Response(page, { status: 403 }), () => new Response('', { status: 403, headers: { 'cf-mitigated': 'challenge' } })]) {
+    const r = await ask(answer);
+    assert.equal(r.out.cloudflare, true);
+    assert.equal(r.asked(), 1);
+  }
+  // A sign-in Upwork itself refuses: the others are still tried.
+  const refused = await ask(() => new Response('{"errors":[{"message":"no scopes"}]}', { status: 200 }));
+  assert.equal(refused.out.cloudflare, undefined);
+  assert.equal(refused.asked(), 3);
 });

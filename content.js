@@ -40,7 +40,7 @@
 
   /** Cloudflare's "Just a moment…" / "Verify you are human" page in place of Upwork's. */
   function cloudflare() {
-    if (/^just a moment/i.test(document.title)) return true;
+    if (/^(just a moment|challenge - upwork)/i.test(document.title)) return true;
     if (document.querySelector('#challenge-form, #challenge-running, #challenge-stage, #cf-challenge-running')) return true;
     const head = (document.body?.innerText || '').slice(0, 1500);
     return (

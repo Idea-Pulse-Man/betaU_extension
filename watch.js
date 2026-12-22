@@ -802,6 +802,22 @@ async function apiJob(tabId, info, entry) {
     return;
   }
   if (!error?.fallback) return finishPreview(tabId, info, error, unmatched, false);
+  // 3.0.5: Cloudflare's check on this one request: read by the API again in a minute, twice at most; then the page's way.
+  if (error.cloudflare && (entry.cloudflareTries || 0) < 2) {
+    const again = await mutate((ws) => {
+      const w = ws[tabId];
+      if (!w || w.previewing?.startedAt !== info.startedAt) return false;
+      w.previewing = null;
+      w.queue = [{ ...entry, cloudflareTries: (entry.cloudflareTries || 0) + 1 }, ...w.queue.filter((q) => q.id !== info.id)];
+      w.lastOpenAt = Date.now() + 60_000;
+      return true;
+    });
+    if (!again) return;
+    await track({ id: info.id, state: 'retry', note: 'Cloudflare’s check: read by the API again in a minute' });
+    await log('info', `Upwork API: Cloudflare’s check answered for ${info.title || info.id}: read again in a minute.`, { url: P.jobUrl(info.id) });
+    await chrome.alarms.create(`${WATCH_PUMP_ONCE}${tabId}`, { when: Date.now() + 65_000 });
+    return;
+  }
   // 2.0.7: the page's sign-in had expired (an API watch never reloads the page, so it is not renewed by
   // itself): the page searches once by its search box, which renews it and lets betaU note it, and the
   // job is read by the API again. Only when that fails too, the page's way (its preview).
@@ -1020,6 +1036,9 @@ async function refreshPage(tabId, refreshMethod) {
   }
 }
 
+/** Checks in a row answered by Cloudflare's check before the watched tab is reloaded to show it (3.0.5). */
+const CLOUDFLARE_CHECKS_MAX = 3;
+
 /**
  * "Upwork API" (1.9.0): the page's own search sent again from its tab (gql.js), no reload. Its new
  * jobs are queued with their whole card data, as from the page. Not seen yet, or not working
@@ -1033,6 +1052,28 @@ async function apiRefresh(tabId) {
   if (!found.ok && found.slow) {
     // Upwork asks to slow down: no reload either (it would only ask more); the next check tries again.
     await log('error', `Upwork API: ${found.why}. Nothing done this time; a longer “Check for new jobs every” is gentler.`, { url: w.url });
+    return;
+  }
+  if (!found.ok && found.cloudflare) {
+    // 3.0.5: Cloudflare's check on this one request: the sign-in is still good, and searching again or
+    // reloading only asks more. The next check tries again; the third in a row reloads the tab, so
+    // the check shows there and can be clicked.
+    const times = await mutate((ws) => {
+      const x = ws[tabId];
+      if (!x) return 0;
+      x.lastFallback = { at: Date.now(), why: found.why };
+      const n = (x.cloudflareChecks || 0) + 1;
+      x.cloudflareChecks = n >= CLOUDFLARE_CHECKS_MAX ? 0 : n;
+      return n;
+    });
+    if (!times) return;
+    const show = times >= CLOUDFLARE_CHECKS_MAX;
+    await log(
+      show ? 'error' : 'info',
+      `Upwork API: Cloudflare’s check answered the search on ${pageLabel(w.url)} (${times} in a row): ${show ? 'the tab is reloaded, so the check shows there' : 'nothing done this time, the next check tries again'}.`,
+      { url: w.url },
+    );
+    if (show) await refreshPage(tabId, 'page');
     return;
   }
   if (!found.ok) {
@@ -1071,6 +1112,7 @@ async function apiRefresh(tabId) {
     x.apiOk = (x.apiOk || 0) + 1;
     delete x.apiMissingSaid;
     delete x.authFails;
+    delete x.cloudflareChecks;
     delete x.dogAt;
     return was;
   });
