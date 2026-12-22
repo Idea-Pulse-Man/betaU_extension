@@ -32,6 +32,8 @@
  * - ai.js: an AI asked in a new window: the quick find of a job betaU read,
  *   before it is saved (saveTab), and a search the user started on romva.
  *   Reading jobs uses no AI.
+ * - logs.js (3.1.0): the log, and its lines sent to romva every minute (the top
+ *   admin downloads them there).
  * - mail.js (2.5.0): a proposal email romva's Apply asked for, sent from Gmail
  *   or Outlook signed in in this Chrome.
  */
@@ -118,11 +120,8 @@ async function settings() {
   };
 }
 
-async function log(kind, text, extra = {}) {
-  const { log: entries = [] } = await local.get({ log: [] });
-  entries.unshift({ at: Date.now(), kind, text, ...extra });
-  await local.set({ log: entries.slice(0, LOG_MAX) });
-}
+// log(kind, text, { url }): logs.js (3.1.0: each line goes to romva too).
+importScripts('logs.js');
 
 // ------------------------------------------------------------------ each job's status (1.9.2, the dashboard's Jobs tab)
 

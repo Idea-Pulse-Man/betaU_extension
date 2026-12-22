@@ -1360,7 +1360,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     case 'betaU:waiting-remove':
       return reply(removeWaiting(String(message.kind || ''), String(message.id || '')).then((removed) => ({ ok: removed })));
     case 'betaU:clear-log':
-      return reply(local.set({ log: [] }).then(() => ({ ok: true })));
+      return reply(withLog(() => local.set({ log: [] })).then(() => ({ ok: true })));
     case 'betaU:clear-board':
       return reply(boardLock.then(() => local.set({ board: {} })).then(() => ({ ok: true })));
     case 'betaU:forget-seen':
