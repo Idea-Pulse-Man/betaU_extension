@@ -164,8 +164,10 @@ function refused(r) {
   const tries = r.tries || [];
   if (r.cloudflare) return { ok: false, cloudflare: true, why: 'Cloudflare’s check' };
   if (tries.some((t) => t.status === 429)) return { ok: false, slow: true, why: 'Upwork answered 429 (too many requests: slow the watch down)' };
-  if (r.error) return { ok: false, why: r.error };
+  if (r.error) return { ok: false, why: r.error, ...(r.errorPage ? { errorPage: true } : {}) };
   if (!tries.length) return { ok: false, missing: true, why: 'no Upwork sign-in of the page noted yet' };
+  // 3.1.2: a private job is Upwork's answer about the job, not a bad sign-in.
+  if (tries.some((t) => /job is private/i.test(t.errors || ''))) return { ok: false, isPrivate: true, why: 'the job is private: only freelancers its client invited can see it' };
   const said = tries.map((t) => `${t.status || 'no answer'}${t.errors ? ` ${t.errors.slice(0, 80)}` : ''}`);
   // expired (2.0.7): a sign-in that worked is refused now (401): the page renews it when it next searches.
   return { ok: false, missing: tries.every((t) => t.status === 401 || t.status === 403), expired: tries.some((t) => t.status === 401), why: `Upwork refused every sign-in (${[...new Set(said)].slice(0, 2).join('; ')})` };
@@ -192,6 +194,9 @@ async function readJobFromApi(tabId, entry) {
     const why = refused(r);
     if (why.slow) throw Object.assign(new Error(why.why), { slow: true });
     if (why.cloudflare) throw Object.assign(fallback(why.why), { cloudflare: true });
+    // Its page would only say "Access denied" (saved as a job of that name before 3.1.2).
+    if (why.isPrivate) throw new Error(why.why);
+    if (why.errorPage) throw Object.assign(fallback(why.why), { errorPage: true });
     throw Object.assign(fallback(why.why), { expired: Boolean(why.expired || why.missing) });
   }
   await session.set({ apiUsed: r.used });
@@ -446,17 +451,21 @@ async function upworkCallInPage({ alias, body, want, prefer, own = [] }) {
 /** One call in the tab; cut off (the tab reloaded or moved meanwhile, e.g. by a page watch): tried once more. */
 async function upworkCall(tabId, args) {
   let error = 'no answer from the tab';
+  let errorPage = false;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       const [out] = await chrome.scripting.executeScript({ target: { tabId }, world: 'MAIN', func: upworkCallInPage, args: [args] });
       if (out?.result) return out.result;
       error = out?.error?.message || 'the tab gave no answer (it may have reloaded meanwhile)';
+      errorPage = false;
     } catch (e) {
-      error = `the Upwork tab could not be used (${e.message})`;
+      // 3.1.2: Chrome's own "This site can't be reached" page: no connection (or its proxy), not a sign-in.
+      errorPage = /error page/i.test(e.message);
+      error = errorPage ? 'Chrome shows an error page in the tab: no connection to Upwork, check the internet or the proxy' : `the Upwork tab could not be used (${e.message})`;
     }
     await new Promise((done) => setTimeout(done, 3000));
   }
-  return { status: 0, tries: [], error };
+  return { status: 0, tries: [], error, ...(errorPage ? { errorPage } : {}) };
 }
 
 /** The 33 details a job read in full can have (as the dashboard's "Last job" counts them). */

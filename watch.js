@@ -802,6 +802,24 @@ async function apiJob(tabId, info, entry) {
     return;
   }
   if (!error?.fallback) return finishPreview(tabId, info, error, unmatched, false);
+  // 3.1.2: no connection (Chrome's error page): a new tab would fail too and the job would be lost. The
+  // page is reloaded and the job read again in a minute, ten times at most.
+  if (error.errorPage && (entry.offlineTries || 0) < 10) {
+    const again = await mutate((ws) => {
+      const w = ws[tabId];
+      if (!w || w.previewing?.startedAt !== info.startedAt) return false;
+      w.previewing = null;
+      w.queue = [{ ...entry, offlineTries: (entry.offlineTries || 0) + 1 }, ...w.queue.filter((q) => q.id !== info.id)];
+      w.lastOpenAt = Date.now() + 60_000;
+      return true;
+    });
+    if (!again) return;
+    await track({ id: info.id, state: 'retry', note: `${error.message}: again in a minute` });
+    if (!entry.offlineTries) await log('error', `Upwork API: ${error.message}. ${info.title || info.id} is read again every minute until it works (10 times at most).`, { url: P.jobUrl(info.id) });
+    await chrome.alarms.create(`${WATCH_PUMP_ONCE}${tabId}`, { when: Date.now() + 65_000 });
+    await refreshPage(tabId, 'page');
+    return;
+  }
   // 3.0.5: Cloudflare's check on this one request: read by the API again in a minute, twice at most; then the page's way.
   if (error.cloudflare && (entry.cloudflareTries || 0) < 2) {
     const again = await mutate((ws) => {
@@ -838,18 +856,20 @@ async function apiJob(tabId, info, entry) {
     await chrome.alarms.create(`${WATCH_PUMP_ONCE}${tabId}`, { when: Date.now() + 15_000 });
     return;
   }
+  // 3.1.2: a signed-out page opens no preview (over a minute lost on each job): a new tab at once.
+  const inTab = Boolean(error.expired) && (await looksSignedOut(tabId));
   const back = await mutate((ws) => {
     const w = ws[tabId];
     if (!w || w.previewing?.startedAt !== info.startedAt) return null;
     w.previewing = null;
-    w.queue = [{ ...entry, apiFailed: true }, ...w.queue.filter((q) => q.id !== info.id)];
+    w.queue = [{ ...entry, apiFailed: true, ...(inTab ? { inTab } : {}) }, ...w.queue.filter((q) => q.id !== info.id)];
     return w;
   });
   if (!back) return;
-  const rules = await rulesOf(back);
-  await track({ id: info.id, state: 'retry', note: `Upwork API could not read it (${error.message}): ${rules.openIn === 'preview' ? 'its preview' : 'a new tab'} next` });
-  await log('info', `Upwork API could not read ${info.title || info.id} (${error.message}): ${rules.openIn === 'preview' ? 'read in its preview' : 'opened in a new tab'} instead.`, { url: P.jobUrl(info.id) });
-  if (rules.openIn === 'preview') await showCards(tabId);
+  const preview = (await rulesOf(back)).openIn === 'preview' && !inTab;
+  await track({ id: info.id, state: 'retry', note: `Upwork API could not read it (${error.message}): ${preview ? 'its preview' : 'a new tab'} next` });
+  await log('info', `Upwork API could not read ${info.title || info.id} (${error.message}${inTab ? '; the page is signed out of Upwork' : ''}): ${preview ? 'read in its preview' : 'opened in a new tab'} instead.`, { url: P.jobUrl(info.id) });
+  if (preview) await showCards(tabId);
   void pump(tabId);
 }
 
@@ -1032,9 +1052,53 @@ async function refreshPage(tabId, refreshMethod) {
     }
     await chrome.tabs.reload(tabId);
   } catch {
-    void stopOneWatch(tabId, 'the watched tab is gone');
+    // 3.1.2: an error page (no connection) or a page still loading cannot be searched in: that tab is not gone.
+    if (!(await chrome.tabs.get(tabId).catch(() => null))) return void stopOneWatch(tabId, 'the watched tab is gone');
+    await chrome.tabs.reload(tabId).catch(() => undefined);
   }
 }
+
+/** 3.1.2: whether the page is Upwork's signed-out one: "Log in" in its top bar (its searches still show jobs, so nothing else tells). */
+async function looksSignedOut(tabId) {
+  const [out] = await chrome.scripting
+    .executeScript({
+      target: { tabId },
+      func: () => [...document.querySelectorAll('header a[href*="login"], nav a[href*="login"]')].some((a) => a.getClientRects().length > 0 && /^log ?in$/i.test((a.innerText || '').trim())),
+    })
+    .catch(() => []);
+  return Boolean(out?.result);
+}
+
+/**
+ * 3.1.2: a signed-out watched page is taken to Upwork's own sign-in page. Still remembered there, Upwork
+ * signs it in and sends it back by itself, and the watch goes on; else the sign-in page stays, and the
+ * watch waits for you as "signed out of Upwork" (keep.js: one alert, on again once you have signed in).
+ */
+async function toSignIn(tabId, url) {
+  lastPageAction = { what: 'opened the sign-in page', at: Date.now() };
+  const to = new URL(url);
+  await chrome.tabs.update(tabId, { url: `https://www.upwork.com/ab/account-security/login?redir=${encodeURIComponent(to.pathname + to.search)}` });
+  await sleep(1500);
+  await tabLoaded(tabId, 60_000).catch(() => undefined);
+  await sleep(3000);
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!tab || !(await getWatch(tabId))) return;
+  if (UPWORK_SIGN_IN.test(tab.url || '')) return stopOneWatch(tabId, 'signed out of Upwork');
+  // Sent somewhere else after the sign-in: back to the watched search (onUpdated may have followed the page).
+  const w = await mutate((ws) => {
+    if (!ws[tabId]) return null;
+    ws[tabId].url = url;
+    delete ws[tabId].signingInAt;
+    return ws[tabId];
+  });
+  if (w?.keepId) await keepUrl(w.keepId, url);
+  if (w && searchKey(tab.url || '') !== searchKey(url)) await chrome.tabs.update(tabId, { url });
+}
+
+/** 3.1.2: checks refused in a row that are tried again a minute later; after them, only at the watch's own period. */
+const QUICK_RECHECKS = 3;
+/** How long a Cloudflare check on the watched page is left alone to be clicked. */
+const CLOUDFLARE_LEAVE_MS = 10 * 60_000;
 
 /** Checks in a row answered by Cloudflare's check before the watched tab is reloaded to show it (3.0.5). */
 const CLOUDFLARE_CHECKS_MAX = 3;
@@ -1048,6 +1112,10 @@ const CLOUDFLARE_CHECKS_MAX = 3;
 async function apiRefresh(tabId) {
   const w = await getWatch(tabId);
   if (!w) return;
+  // 3.1.2: Cloudflare's check is on the page: a reload would only start it over while you click its box.
+  if (w.cloudflareAt && Date.now() - w.cloudflareAt < CLOUDFLARE_LEAVE_MS) return;
+  // On Upwork's sign-in page just now (toSignIn).
+  if (w.signingInAt && Date.now() - w.signingInAt < 90_000) return;
   const found = await apiSearch(tabId, w.url);
   if (!found.ok && found.slow) {
     // Upwork asks to slow down: no reload either (it would only ask more); the next check tries again.
@@ -1088,20 +1156,31 @@ async function apiRefresh(tabId) {
       x.authFails = (x.authFails || 0) + 1;
       return x.authFails;
     });
+    // 3.1.2: refused again and the page shows "Log in": Upwork's sign-in page, once in 30 min.
+    if (fails >= 2 && !found.errorPage && Date.now() - (w.signInTriedAt || 0) > 30 * 60_000 && (await looksSignedOut(tabId))) {
+      await mutate((ws) => {
+        if (ws[tabId]) ws[tabId].signingInAt = ws[tabId].signInTriedAt = Date.now();
+      });
+      await log('error', `Upwork API: ${pageLabel(w.url)} is signed out of Upwork (its page shows “Log in”; ${found.why}): Upwork’s sign-in page is opened in its tab.`, { url: w.url });
+      await chrome.alarms.create(`${WATCH_RECHECK}${tabId}`, { delayInMinutes: 2 });
+      return toSignIn(tabId, w.url);
+    }
     // 2.9.0: first the page searches again in place (it sends a new sign-in); still refused: the tab is reloaded.
-    const how = fails >= 2 ? 'page' : 'soft';
-    const quiet = found.missing && w.apiMissingSaid && how === 'soft';
+    const how = fails >= 2 || found.errorPage ? 'page' : 'soft';
+    // 3.1.2: hours of refusals were a reload and a line every minute, and Cloudflare's check after many of them.
+    const quick = fails <= QUICK_RECHECKS;
+    const quiet = (found.missing && w.apiMissingSaid && how === 'soft') || (!quick && fails % 12 !== 0);
     if (!quiet) {
       await log(
         found.missing && fails < 2 ? 'info' : 'error',
         found.missing && fails < 2
           ? `Upwork API: betaU has no working Upwork sign-in of ${pageLabel(w.url)} now (${found.why}): the page searches once in place, and its new sign-in is noted then.`
-          : `Upwork API: the search did not work (${found.why}): ${how === 'page' ? 'the tab is reloaded' : 'the page searches again in place'} this time.`,
+          : `Upwork API: the search did not work (${found.why}): ${how === 'page' ? 'the tab is reloaded' : 'the page searches again in place'} this time${fails === QUICK_RECHECKS ? ', and from now on only at each check, not every minute' : quick ? '' : ` (${fails} checks in a row)`}.`,
         { url: w.url },
       );
     }
-    // Checked again in a minute, not at the next period.
-    await chrome.alarms.create(`${WATCH_RECHECK}${tabId}`, { delayInMinutes: 1 });
+    // Checked again in a minute, not at the next period (3.1.2: the first times only).
+    if (quick) await chrome.alarms.create(`${WATCH_RECHECK}${tabId}`, { delayInMinutes: 1 });
     return refreshPage(tabId, how);
   }
   const before = await mutate((ws) => {
@@ -1377,7 +1456,11 @@ chrome.tabs.onUpdated.addListener((tabId, change) => {
   if (change.url) {
     void getWatch(tabId).then(async (w) => {
       if (!w) return;
-      if (UPWORK_SIGN_IN.test(change.url)) return stopOneWatch(tabId, 'signed out of Upwork');
+      if (UPWORK_SIGN_IN.test(change.url)) {
+        // Opened by betaU itself, it may go on by itself: toSignIn looks where it ended.
+        if (w.signingInAt && Date.now() - w.signingInAt < 90_000) return;
+        return stopOneWatch(tabId, 'signed out of Upwork');
+      }
       // Upwork's own filters changed on the watched page (a new search address): the watch follows it.
       if (LIST_PAGE.test(change.url) && !P.jobIdFrom(change.url) && change.url !== w.url) {
         await mutate((ws) => {

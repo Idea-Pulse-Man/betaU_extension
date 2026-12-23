@@ -236,7 +236,11 @@ async function reopenKept(id) {
       if (tab.discarded || searchKey(tab.url || '') !== key) tab = await chrome.tabs.update(tab.id, { url: k.url });
       else if (tab.status !== 'complete') await tabLoaded(tab.id, 60_000);
     } else {
-      tab = await chrome.tabs.create({ url: k.url, active: false });
+      // 3.1.2: Chrome running with no window open ("No current window"): one is made for it.
+      tab = await chrome.tabs.create({ url: k.url, active: false }).catch(async (error) => {
+        if (!/no current window/i.test(error.message)) throw error;
+        return (await chrome.windows.create({ url: k.url, focused: false })).tabs[0];
+      });
     }
     await tabLoaded(tab.id, 60_000);
     // The page sends its own search (and sign-in) just after it loads.
