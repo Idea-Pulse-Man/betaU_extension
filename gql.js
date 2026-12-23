@@ -191,6 +191,7 @@ async function readJobFromApi(tabId, entry) {
   if (!r.json) {
     const why = refused(r);
     if (why.slow) throw Object.assign(new Error(why.why), { slow: true });
+    if (why.cloudflare) throw Object.assign(fallback(why.why), { cloudflare: true });
     throw Object.assign(fallback(why.why), { expired: Boolean(why.expired || why.missing) });
   }
   await session.set({ apiUsed: r.used });
@@ -204,8 +205,8 @@ async function readJobFromApi(tabId, entry) {
   const job = P.merge(d.job, card);
   job.upworkId = entry.id;
   job.url = P.jobUrl(entry.id);
-  if (d.context.about || d.context.reviews || d.context.freelancerReviews)
-    job.context = { about: d.context.about, reviews: d.context.reviews, freelancerReviews: d.context.freelancerReviews || null };
+  if (d.context.about || d.context.reviews || d.context.freelancerReviews || d.context.historyItems?.length)
+    job.context = { about: d.context.about, reviews: d.context.reviews, freelancerReviews: d.context.freelancerReviews || null, historyItems: d.context.historyItems?.length ? d.context.historyItems : null };
   job.extras = { ...(card.extras || {}), ...d.extras };
   const hadReviews = Number(d.job.clientReviews ?? card.clientReviews) > 0;
   return { job, reviewsMissing: hadReviews && !d.reviews };
@@ -242,7 +243,11 @@ function noteAuth(alias, auth, tenant) {
   authLock = authLock
     .then(async () => {
       const { gqlAuth = {} } = await session.get({ gqlAuth: {} });
-      gqlAuth[alias] = { auth, tenant: tenant || null, at: Date.now() };
+      // 2.9.0: since = when this sign-in was first seen (on any request), to learn how long one lasts.
+      const same = Object.values(gqlAuth).find((x) => x && x.auth === auth);
+      // 2.9.1: a sign-in not seen before: what came just before it is noted (names only).
+      if (!same) void noteRenewal('new sign-in', { by: alias });
+      gqlAuth[alias] = { auth, tenant: tenant || null, at: Date.now(), since: same ? same.since || same.at : Date.now() };
       const keys = Object.keys(gqlAuth).sort((a, b) => gqlAuth[b].at - gqlAuth[a].at);
       for (const key of keys.slice(AUTH_MAX)) delete gqlAuth[key];
       await session.set({ gqlAuth });
@@ -261,6 +266,115 @@ chrome.webRequest.onBeforeSendHeaders.addListener(
   { urls: ['https://www.upwork.com/api/graphql/*'] },
   ['requestHeaders', 'extraHeaders'],
 );
+
+/**
+ * 2.9.0: Upwork refused the sign-in that worked last (401): how long it lasted is noted (local
+ * `signInLife`, the last 8, in ms; no token), and it is dropped so the page's next one is used.
+ */
+const SIGN_IN_LIFE_MAX = 8;
+async function noteExpired() {
+  const alias = (String((await lastSignIn()) || '').match(/^the page’s own (.+) sign-in$/) || [])[1];
+  if (!alias) return;
+  const run = authLock.then(async () => {
+    const { gqlAuth = {} } = await session.get({ gqlAuth: {} });
+    const rec = gqlAuth[alias];
+    if (!rec) return;
+    for (const key of Object.keys(gqlAuth)) if (gqlAuth[key].auth === rec.auth) delete gqlAuth[key];
+    await session.set({ gqlAuth, apiUsed: null });
+    const lasted = Date.now() - (rec.since || rec.at);
+    if (lasted < 2 * 60_000) return;
+    const { signInLife = [] } = await local.get({ signInLife: [] });
+    await local.set({ signInLife: [...signInLife, lasted].slice(-SIGN_IN_LIFE_MAX) });
+  });
+  authLock = run.catch(() => undefined);
+  return run.catch(() => undefined);
+}
+
+/** A sign-in's end from the token itself, when it is a JWT with `exp` (ms), or null. */
+function jwtExp(auth) {
+  try {
+    const part = String(auth || '').replace(/^bearer\s+/i, '').split('.');
+    if (part.length !== 3) return null;
+    const b64 = part[1].replace(/-/g, '+').replace(/_/g, '/');
+    const json = JSON.parse(atob(b64.padEnd(Math.ceil(b64.length / 4) * 4, '=')));
+    return Number(json.exp) > 0 ? json.exp * 1000 : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 2.9.0, for the dashboard and the early renewal: the newest sign-in the page sent, how old it is
+ * and when it is expected to end: { noted, since?, expiresAt?, by: 'token' | 'learned' | null,
+ * life (ms, the shortest half of the ones learned), samples }.
+ */
+async function signInInfo() {
+  const { gqlAuth = {} } = await session.get({ gqlAuth: {} });
+  const { signInLife = [] } = await local.get({ signInLife: [] });
+  const sorted = [...signInLife].sort((a, b) => a - b);
+  const life = sorted.length ? sorted[Math.floor((sorted.length - 1) / 2)] : null;
+  const entries = Object.values(gqlAuth).filter((x) => x && x.auth);
+  if (!entries.length) return { noted: false, life, samples: sorted.length, by: null };
+  const newest = entries.reduce((a, b) => ((b.since || b.at) > (a.since || a.at) ? b : a));
+  const since = newest.since || newest.at;
+  const exp = jwtExp(newest.auth);
+  return { noted: true, since, expiresAt: exp || (life ? since + life : null), by: exp ? 'token' : life ? 'learned' : null, life, samples: sorted.length };
+}
+
+// ------------------------------------------------------------------ how the page renews its sign-in (2.9.1, PLAN.md §5 3B)
+
+/*
+ * To renew the sign-in with no search at all, betaU must know the request the Upwork page uses to
+ * renew it. This learns it: every Upwork request's path (GraphQL with its alias), method, status and
+ * the NAMES of the cookies its answer sets are kept in the worker's memory for a minute (no address
+ * values, no headers, no cookie values, no tokens). When the page sends a sign-in not seen before,
+ * or an answer sets a sign-in cookie, the requests of the 20 seconds before are kept in local
+ * `signInRenewals` (the last 20), with what betaU had just done to the page. Claude reads it from
+ * disk to build the renewal.
+ */
+const TRAIL_MS = 20_000;
+const SIGN_IN_COOKIE = /token|oauth|auth|sess|_vt|refresh|login/i;
+const trail = [];
+const renewalSeen = {};
+const pathOf = (url) => {
+  try {
+    const u = new URL(url);
+    const alias = u.searchParams.get('alias');
+    return `${u.host === 'www.upwork.com' ? '' : u.host}${u.pathname}${alias ? `?alias=${alias}` : ''}`.slice(0, 160);
+  } catch {
+    return '';
+  }
+};
+
+chrome.webRequest.onHeadersReceived.addListener(
+  (d) => {
+    if (/\.(?:js|mjs|css|png|jpe?g|gif|svg|woff2?|ttf|ico|webp|avif|map|mp4|webm)(?:[?#]|$)/i.test(d.url)) return;
+    const cookies = (d.responseHeaders || []).filter((h) => h.name.toLowerCase() === 'set-cookie').map((h) => String(h.value || '').split('=')[0].trim()).filter(Boolean);
+    trail.push({ at: Date.now(), method: d.method, path: pathOf(d.url), type: d.type, status: d.statusCode, tab: d.tabId, cookies });
+    const cut = Date.now() - 3 * TRAIL_MS;
+    while (trail.length && (trail[0].at < cut || trail.length > 400)) trail.shift();
+    const signInCookies = cookies.filter((n) => SIGN_IN_COOKIE.test(n));
+    if (signInCookies.length) void noteRenewal('sign-in cookie set', { by: pathOf(d.url), method: d.method, status: d.statusCode, type: d.type, cookies: signInCookies });
+  },
+  { urls: ['https://www.upwork.com/*', 'https://*.upwork.com/*'] },
+  ['responseHeaders', 'extraHeaders'],
+);
+
+/** One renewal seen: the requests just before it, kept (the same kind from the same request: once in 10 min). */
+async function noteRenewal(kind, info) {
+  const key = `${kind}|${info.by || ''}|${(info.cookies || []).join(',')}`;
+  if (renewalSeen[key] && Date.now() - renewalSeen[key] < 10 * 60_000) return;
+  renewalSeen[key] = Date.now();
+  const now = Date.now();
+  const before = trail
+    .filter((e) => e.at >= now - TRAIL_MS)
+    .slice(-30)
+    .map((e) => ({ ago: Math.round((now - e.at) / 100) / 10, m: e.method, p: e.path, s: e.status, t: e.type, ...(e.tab < 0 ? { worker: true } : {}), ...(e.cookies.some((n) => SIGN_IN_COOKIE.test(n)) ? { c: e.cookies.filter((n) => SIGN_IN_COOKIE.test(n)).slice(0, 8) } : {}) }));
+  const did = typeof lastPageAction === 'object' && lastPageAction && now - lastPageAction.at < 60_000 ? { betaU: lastPageAction.what, ago: Math.round((now - lastPageAction.at) / 1000) } : null;
+  const { signInRenewals = [] } = await local.get({ signInRenewals: [] });
+  signInRenewals.unshift({ at: now, kind, ...info, ...(did ? { did } : {}), before });
+  await local.set({ signInRenewals: signInRenewals.slice(0, 20) });
+}
 
 /** The page's own sign-ins, the ones its `aliases` requests used first: [{ label, auth, tenant }]. */
 async function pageSignIns(aliases) {
@@ -316,7 +430,9 @@ async function upworkCallInPage({ alias, body, want, prefer, own = [] }) {
       } catch {}
       const errors = ((json && json.errors) || []).map((e) => e && e.message).filter(Boolean).slice(0, 2).join('; ');
       tries.push({ label: s.label, status: res.status, ...(errors ? { errors: errors.slice(0, 700) } : {}) });
-      if (!json && /just a moment|cf-chl|challenge-platform|verify you are human/i.test(text.slice(0, 6000))) return { status: res.status, cloudflare: true, tries };
+      // 3.0.5: Cloudflare's check, not a bad sign-in: no other sign-in is tried. Upwork's own check page
+      // ("Challenge - Upwork") is 346,000 characters with Cloudflare's script at its very end (HAR 2026-12-22).
+      if (!json && (res.headers.get('cf-mitigated') === 'challenge' || /just a moment|<title>\s*challenge - upwork|cf-chl|challenge-platform|verify you are human/i.test(text))) return { status: res.status, cloudflare: true, tries };
       const data = json && json.data;
       const has = data && want.split('.').reduce((o, k) => (o && typeof o === 'object' ? o[k] : undefined), data);
       if (res.status === 200 && has) return { status: 200, json, used: s.label, tries };

@@ -32,12 +32,16 @@
  * - ai.js: an AI asked in a new window: the quick find of a job betaU read,
  *   before it is saved (saveTab), and a search the user started on romva.
  *   Reading jobs uses no AI.
+ * - logs.js (3.1.0): the log, and its lines sent to romva every minute (the top
+ *   admin downloads them there).
+ * - mail.js (2.5.0): a proposal email romva's Apply asked for, sent from Gmail
+ *   or Outlook signed in in this Chrome.
  */
 importScripts('lib/upwork-parse.js', 'lib/filter.js');
 const P = self.BetaUParse;
 const F = self.BetaUFilter;
 
-const DEFAULTS = { server: 'https://romva.space', maxTabs: 1, reloadMinutes: 10, openGapSeconds: 4, refreshMethod: 'page', openIn: 'preview' };
+const DEFAULTS = { server: 'https://romva.space', maxTabs: 1, reloadMinutes: 10, openGapSeconds: 4, refreshMethod: 'page', openIn: 'preview', keepWatching: true };
 /** Every minute while a page is watched: each page's queue goes on, and romva hears the watch is alive. */
 const PUMP_ALARM = 'betaU-pump';
 const JOB_TAB_TIMEOUT_MS = 90_000;
@@ -66,8 +70,25 @@ const session = {
 /** 2.0.0: the rules a new "Watch by Upwork API" starts with (its own panel, apart from page watches). */
 const API_DEFAULTS = { apiReloadMinutes: 5, apiOpenGapSeconds: 30 };
 
+/**
+ * 2.8.0: the search page "Watch by API" opens in a new tab and watches (the user can change it on
+ * the dashboard). The default is the user's own Web/Dev search, newest first.
+ */
+const API_WATCH_URL = 'https://www.upwork.com/nx/search/jobs?amount=500-999,1000-4999,5000-&category2_uid=531770282580668419,531770282580668418&hourly_rate=15-&jobs_feed=all-jobs&nav_dir=pop&per_page=50&sort=recency&subcategory2_uid=531770282593251329,1356688560628174848,531770282601639948&t=0,1';
+
+/** An Upwork search page's address (Search for jobs), or '' for anything else. */
+function apiWatchUrlOf(value) {
+  const text = String(value || '').trim();
+  if (!/^https:\/\/www\.upwork\.com\/(?:nx\/search\/jobs|ab\/jobs\/search|nx\/jobs\/search|search\/jobs)/.test(text)) return '';
+  try {
+    return new URL(text).href;
+  } catch {
+    return '';
+  }
+}
+
 async function settings() {
-  const s = await local.get({ ...DEFAULTS, apiReloadMinutes: null, apiOpenGapSeconds: null });
+  const s = await local.get({ ...DEFAULTS, apiReloadMinutes: null, apiOpenGapSeconds: null, apiWatchUrl: null });
   // Before 2.0.0 "Upwork API" was a refresh method of a page's rules: its minutes become the API watch's own.
   if (s.refreshMethod === 'api') {
     const moved = {
@@ -91,14 +112,16 @@ async function settings() {
     // 2.0.0: a new "Watch by Upwork API": check every … min, the next job every … s.
     apiReloadMinutes: Math.min(240, Math.max(2, Math.round(Number(s.apiReloadMinutes)) || API_DEFAULTS.apiReloadMinutes)),
     apiOpenGapSeconds: Math.min(600, Math.max(OPEN_GAP_MS / 1000, Math.round(Number(s.apiOpenGapSeconds)) || API_DEFAULTS.apiOpenGapSeconds)),
+    // 2.8.0: the page "Watch by API" opens and watches.
+    apiWatchUrl: apiWatchUrlOf(s.apiWatchUrl) || API_WATCH_URL,
+    apiWatchUrlDefault: API_WATCH_URL,
+    // 2.9.0: an API watch is brought back until Stop is pressed (keep.js).
+    keepWatching: s.keepWatching !== false,
   };
 }
 
-async function log(kind, text, extra = {}) {
-  const { log: entries = [] } = await local.get({ log: [] });
-  entries.unshift({ at: Date.now(), kind, text, ...extra });
-  await local.set({ log: entries.slice(0, LOG_MAX) });
-}
+// log(kind, text, { url }): logs.js (3.1.0: each line goes to romva too).
+importScripts('logs.js');
 
 // ------------------------------------------------------------------ each job's status (1.9.2, the dashboard's Jobs tab)
 
@@ -201,14 +224,55 @@ async function signedIn() {
   return auth?.token ? auth : null;
 }
 
-async function request(server, token, path, { method = 'GET', body } = {}) {
+/** 2.7.0 (PLAN.md section 3 C): a copy downloaded from romva carries its id (romva-copy.json); null: none. */
+let copyId;
+async function copyOf() {
+  if (copyId !== undefined) return copyId;
+  try {
+    const res = await fetch(chrome.runtime.getURL('romva-copy.json'));
+    copyId = res.ok ? String((await res.json())?.copy || '') || null : null;
+  } catch {
+    copyId = null;
+  }
+  return copyId;
+}
+
+/** "2.7.1" is newer than "2.7.0". */
+function newerVersion(a, b) {
+  const x = String(a).split('.').map(Number);
+  const y = String(b).split('.').map(Number);
+  for (let i = 0; i < Math.max(x.length, y.length); i += 1) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
+  return false;
+}
+
+/**
+ * 2.7.0: the newest betaU on romva when it is newer than this one (the dashboard says "betaU X is on
+ * romva"), else null. Asked again every 30 minutes at most, in the background.
+ */
+async function newerBetaU() {
+  const { latestBetaU = null, latestCheckedAt = 0 } = await local.get({ latestBetaU: null, latestCheckedAt: 0 });
+  if (Date.now() - latestCheckedAt > 30 * 60_000 && (await signedIn())) {
+    await local.set({ latestCheckedAt: Date.now() });
+    void api('/api/upwork/token')
+      .then((info) => local.set({ latestBetaU: info?.latestBetaU || null }))
+      .catch(() => undefined);
+  }
+  return latestBetaU && newerVersion(latestBetaU, chrome.runtime.getManifest().version) ? latestBetaU : null;
+}
+
+async function request(server, token, path, { method = 'GET', body, timeoutMs = 0 } = {}) {
+  const copy = await copyOf();
+  // 3.0.2: a call that may not wait for ever (Chrome stops betaU's worker when an answer takes over 30 s).
+  const signal = timeoutMs ? AbortSignal.timeout(timeoutMs) : undefined;
   const res = await fetch(`${server}${path}`, {
     method,
+    signal,
     credentials: 'omit',
-    // The version: romva's study log compares betaU's rules with what an AI found.
+    // The version: romva's study log notes which betaU sent a job. The copy (2.7.0): whose download this is.
     headers: {
       Authorization: `Bearer ${token}`,
       'X-BetaU-Version': chrome.runtime.getManifest().version,
+      ...(copy ? { 'X-BetaU-Copy': copy } : {}),
       ...(body ? { 'Content-Type': 'application/json' } : {}),
     },
     body: body ? JSON.stringify(body) : undefined,
@@ -252,7 +316,14 @@ async function signIn({ token, server }) {
     throw error;
   }
   if (!info?.user) throw new Error(`${base} did not answer as romva does. Check the address under Server.`);
-  await local.set({ server: base, authError: null, auth: { token, user: info.user, label: info.label, expiresAt: info.expiresAt } });
+  await local.set({
+    server: base,
+    authError: null,
+    auth: { token, user: info.user, label: info.label, expiresAt: info.expiresAt },
+    // 2.7.0: the newest betaU on romva (an older romva says none).
+    latestBetaU: info.latestBetaU || null,
+    latestCheckedAt: Date.now(),
+  });
   await log('info', `Signed in as ${info.user.email}.`);
   const known = await syncSeenFromServer();
   if (known) await log('info', `${known} job${known === 1 ? '' : 's'} already on romva will be skipped.`);
@@ -377,8 +448,8 @@ async function readJob(tabId, hint = null) {
   job.url = job.upworkId ? P.jobUrl(job.upworkId) : tab.url;
   // The client's box and reviews as shown: for the quick find's question, not kept by romva.
   const context = fromPage?.context;
-  if (context && (context.about || context.reviews || context.freelancerReviews))
-    job.context = { about: context.about || null, reviews: context.reviews || null, freelancerReviews: context.freelancerReviews || null };
+  if (context && (context.about || context.reviews || context.freelancerReviews || context.history))
+    job.context = { about: context.about || null, reviews: context.reviews || null, freelancerReviews: context.freelancerReviews || null, history: context.history || null };
   // For the filters only (1.6.0), never sent to romva: Upwork's own data where it has it, else what the page shows.
   const shown = Object.fromEntries(Object.entries(fromPage?.extras || {}).filter(([, v]) => v !== undefined));
   job.extras = stateForThis ? { ...shown, ...stateExtras } : shown;
@@ -437,7 +508,8 @@ async function saveJob(job, source, { tabId = null, hint = null } = {}) {
   if (problem) throw new Error(problem);
   // A watch skips a job that does not match before anything costly: no AI, nothing to romva.
   // Saved by hand, it is saved all the same (the user's choice, 1.6.0); the toast says why it does not match.
-  const unmatched = F.check(job, await currentFilter());
+  const filter = await currentFilter();
+  const unmatched = F.check(job, filter);
   const who = { id: job.upworkId, title: job.title, url: job.url, ...(source === 'page' ? { read: 'hand' } : {}) };
   if (unmatched && source === 'watch') {
     await track({ ...who, state: 'skipped', note: `read in full: ${unmatched}` });
@@ -445,13 +517,13 @@ async function saveJob(job, source, { tabId = null, hint = null } = {}) {
   }
   const mismatch = unmatched || null;
   if (tabId) job = await withAllReviews(tabId, job, hint);
-  const { ask, why, backup } = await quickFindAsk(job);
-  // 2.3.0: romva knows this client (Upwork's id of their account, or their key) from another job of theirs:
-  // no AI is asked again. Nobody was found then: a watch's job that names nobody is skipped, as 1.6.6 does.
-  // The watch logs it and marks it as it does a job that does not match (nothing goes to romva).
-  if (why === 'nobody' && source === 'watch' && pageKnowsNobody(job)) {
-    await track({ ...who, state: 'skipped', note: 'client searched before: nobody found' });
-    return { job, unmatched: 'this client was searched before (another job of theirs) and nobody was found' };
+  const { ask, why, backup, skip } = await quickFindAsk(job, source, filter.knownClients !== false);
+  // 2.6.0: romva decides what needs who the client is (PLAN.md section 3 B): a watch's job known only by
+  // its country (2.3.2), or whose client was searched before with nobody found (2.3.0). The watch logs it
+  // and marks it as it does a job that does not match (nothing goes to romva).
+  if (skip && source === 'watch') {
+    await track({ ...who, state: 'skipped', note: skip });
+    return { job, unmatched: skip };
   }
   if (why === 'known' || why === 'nobody') {
     await log('info', `Known client (another job of theirs): saved with what romva has, no AI asked · ${job.title}`, { url: job.url });
@@ -493,14 +565,17 @@ async function saveJob(job, source, { tabId = null, hint = null } = {}) {
  * user's API key, 1.6.7; anything else: save at once). 2.1.0: with `backup`, the
  * AI that takes the job while the quick find's own is busy (My profile → AI per
  * method → Quick find · backup): { site, via: 'window', choice } or { site, via: 'key' }.
+ * 2.6.0: asked before every save, the quick find on or off, with where the job comes from and the
+ * dashboard's "Hide clients known only by their country": `skip` says why a watch's job is not saved.
  */
-async function quickFindAsk(job) {
+async function quickFindAsk(job, source = 'page', knownClients = true) {
   try {
-    const result = await api('/api/upwork/quick-find/question', { method: 'POST', body: { job: forRomva(job) } });
+    const result = await api('/api/upwork/quick-find/question', { method: 'POST', body: { job: forRomva(job), source, knownClients } });
     const ask = result && result.ask;
     const b = result && result.backup;
     const backup = b && AI_NAMES[b.site] && (b.via === 'key' || (b.via === 'window' && b.site !== ask?.site)) ? b : null;
-    return ask && ask.site && ask.question ? { ask, why: null, backup } : { ask: null, why: (result && result.why) || null, backup: null };
+    const skip = (result && typeof result.skip === 'string' && result.skip) || null;
+    return ask && ask.site && ask.question ? { ask, why: null, backup, skip } : { ask: null, why: (result && result.why) || null, backup: null, skip };
   } catch {
     // An older romva, or unreachable for a moment: saved as before.
     return { ask: null, why: null };
@@ -512,6 +587,14 @@ async function sendJob(job, source, quickFind = null) {
   const { found, total, missing } = P.coverage(job);
   const result = await api('/api/upwork/jobs', { method: 'POST', body: { jobs: [{ ...forRomva(job), source, ...(quickFind ? { quickFind } : {}) }] } });
   await markSeen([job.upworkId]);
+  // 2.6.0: romva did not keep a watch's job its quick find found nothing about (or that did not answer) and
+  // that names nobody; it noted the client itself (PLAN.md section 3 B).
+  const skipped = (result?.skipped || []).find((s) => s && s.upworkId === job.upworkId);
+  if (skipped) {
+    await log('info', `Skipped: ${skipped.why} (only city/country at most) · ${job.title}`, { url: job.url });
+    await track({ id: job.upworkId, title: job.title, url: job.url, state: 'skipped', note: skipped.why });
+    return { job, skipped: skipped.why, created: false };
+  }
   const created = result?.created > 0;
   if (created) await countSaved();
   await local.set({ lastJob: { at: Date.now(), title: job.title, upworkId: job.upworkId, found, total, missing } });
@@ -556,6 +639,8 @@ async function saveFromUser(tabId) {
 importScripts('watch.js');
 // Upwork's own API from the watched tab (1.9.0): the refresh method "Upwork API".
 importScripts('gql.js');
+// 2.9.0: "Keep watching": an API watch is brought back until Stop is pressed (it uses watch.js and gql.js).
+importScripts('keep.js');
 
 /**
  * The toolbar icon opens betaU's dashboard as a full tab (1.5.3; it was a side
@@ -609,3 +694,5 @@ chrome.runtime.onInstalled.addListener(async () => {
 
 // An AI asked in a new window, for a search the user started on romva (it uses the helpers above).
 importScripts('ai.js');
+// 2.5.0: a proposal email sent from the mail signed in in this Chrome (romva's Apply; it uses ai.js's tabLoaded).
+importScripts('mail.js');

@@ -158,7 +158,7 @@ test('the client: average, hours, place', () => {
   assert.equal(out.clientSpent, 264000);
   assert.equal(out.clientAvgHourly, 17.25);
   assert.equal(out.clientHours, 7578);
-  assert.equal(out.clientName, null);
+  assert.equal(out.clientName, undefined);
   const split = P.fromText(ABOUT.replace('Francisco 11', 'Francisco\n11'), NOW);
   assert.equal(split.clientCity, 'San Francisco');
   assert.equal(split.clientCountry, 'United States');
@@ -167,91 +167,16 @@ test('the client: average, hours, place', () => {
   assert.equal(noCity.clientCity, undefined);
 });
 
-test("the client's name from the freelancers' reviews, never a freelancer's", () => {
-  const history = `Client's recent history (22)
-Dietitians to help improve an AI model
-Rating is 5 out of 5.
-5.0
-Was a clearly communicated project with set goals and expectations. Thank you!
-To freelancer: Emily N.No feedback given
-Nov 2023 - May 2025
-6 hrs @ $67.01/hr
-Billed: $311.20
-Ecommerce website content and testing
-Rating is 5 out of 5.
-5.0 Allan is one of the best clients I have ever worked with. He always provides clear instructions. To Allan: I am... more
-To freelancer: Junaise B.
-Rating is 5 out of 5.
-5.0 I have worked with Junaise for a few years. She was very versatile.
-Jun 2024 - May 2025
-52 hrs @ $10.00/hr
-Billed: $554.24
-Market research on cross-border e-commerce sellers
-5.0 Allan is such a fantastic client to work with. His clear communication made everything smooth.
-To freelancer: Peiting L. 5.0 Excellent sourcing agent. Will work with Peiting again.
-Nov 2022 - Jan 2025
-Billed: $1,359.78
-Market research on international students in the US
-No feedback given
-To freelancer: Junzuo R. 5.0 Junzuo did a very nice job. I hope to work with her again.
-Jan 2024 - Jan 2025
-View more (12)`;
-  assert.equal(P.nameFromHistory(history), 'Allan');
-  assert.equal(P.nameFromHistory(history.replaceAll('Allan', 'This')), null);
-  assert.equal(P.nameFromHistory('no reviews here'), null);
-  assert.equal(P.nameFromReviews(['It was a pleasure working with José-Luis!']), 'José-Luis');
-  assert.equal(P.nameFromReviews(['Docker was installed on day one.', 'Communication was easy, great client.']), null);
-});
-
-test("the client's people: the newest 3, newest first", () => {
-  const jorge =
-    'Jorge and Carlos are amazing mentors. They give clear directions and are always open to questions. ' +
-    'I felt supported and appreciated by Jorge and Carlos throughout the process.';
-  // Two people on one account: both, as written.
-  assert.deepEqual(P.namesFromReviews([jorge]), ['Jorge', 'Carlos']);
-  assert.equal(P.nameFromReviews([jorge]), 'Jorge');
-  assert.deepEqual(P.namesFromReviews(['Thank you Jorge & Carlos!', 'Great working with Carlos and Jorge.']), ['Jorge', 'Carlos']);
-  // Reviews come newest first: the newest person first, then the older ones.
-  assert.deepEqual(P.namesFromReviews(['Great working with Anna.', 'Great working with Mark.']), ['Anna', 'Mark']);
-  assert.deepEqual(
-    P.namesFromReviews(['Thanks Eva!', 'Working with Tom was great.', 'Thanks Anna.', 'Thank you Mark.', 'Thanks Eva, again.']),
-    ['Eva', 'Tom', 'Anna'],
-  );
-  // Named once, weakly ("Mark was…" with nothing about a person): not counted.
-  assert.deepEqual(P.namesFromReviews(['Working with Anna was great.', 'Mark was there.']), ['Anna']);
-  // Not people.
-  assert.deepEqual(P.namesFromReviews(['Docker and Kubernetes are installed.']), []);
-  assert.deepEqual(P.namesFromReviews(['Worked with Python and Django.']), []);
-  // In the page's history: newest entry first; the freelancers' own names are left out.
-  const history = `Client's recent history (2)
-Website design
-Rating is 5.0 out of 5.
-5.0 Jan 2026 - Feb 2026
-${jorge}
-To freelancer: Maria L. 5.0 Maria was great.
-Billed: $500.00
-Logo design
-5.0 Mar 2025 - Apr 2025
-It was a pleasure working with Sofia!
-To freelancer: Leo K. 5.0 Thanks Leo.`;
-  assert.deepEqual(P.namesFromHistory(history), ['Jorge', 'Carlos', 'Sofia']);
-  assert.equal(P.nameFromHistory(history), 'Jorge');
-  const job = P.merge({ title: 'A' }, P.fromText(history));
-  assert.equal(job.clientName, 'Jorge');
-  assert.deepEqual(job.clientNames, ['Jorge', 'Carlos', 'Sofia']);
-  // No names: no list.
-  assert.equal(P.merge({ title: 'A' }, { clientNames: [] }).clientNames, undefined);
-});
-
-test('the company, only where the description says it', () => {
-  assert.equal(P.companyFromDescription('Hello.\nCompany: Acme Robotics LLC\nWe build.'), 'Acme Robotics LLC');
-  assert.equal(P.companyFromDescription('At Blue Fern, we sell plants.'), 'Blue Fern');
-  assert.equal(P.companyFromDescription("We're Nordix, a small team."), 'Nordix');
-  assert.equal(P.companyFromDescription('Intro.\nNordix Labs is a fast growing startup in Oslo.'), 'Nordix Labs');
-  assert.equal(P.companyFromDescription('We are looking for a developer. This is a small business. Our company is new.'), null);
-  const job = P.merge({ title: 'A', description: 'At Acme, we build.' }, { clientName: 'Acme' });
-  assert.equal(job.clientCompany, 'Acme');
+test('2.6.0: who the client is goes to romva as the page shows it; betaU reads no name or company', () => {
+  const page = ['About the client', 'United States', 'Client’s recent history (1)', 'Logo design', '5.0 Thanks Felipe, great client!', 'To freelancer: Neha S. 5.0 Thanks Neha.', 'Billed: $490.00'].join('\n');
+  const raw = P.rawHistory(page);
+  assert.match(raw, /^Client’s recent history/);
+  assert.match(raw, /To freelancer: Neha S\./);
+  const job = P.merge({ title: 'A', description: 'I run Fieldbook, a platform.', clientName: 'Felipe', clientCompany: 'Individual' }, P.fromText(page));
   assert.equal(job.clientName, undefined);
+  assert.equal(job.clientNames, undefined);
+  assert.equal(job.clientCompany, undefined);
+  assert.equal(P.merge({ title: 'X', clientCompany: 'Zyntra' }).clientCompany, 'Zyntra');
 });
 
 test('reads the client’s industry and company size, when the page shows them', () => {
@@ -274,20 +199,6 @@ test('reads the client’s industry and company size, when the page shows them',
   const job = P.merge({ upworkId: '~01abcdefgh', title: 'x' }, P.fromText(panel('Sales & Marketing', 'Small company (2-9 people)')));
   assert.equal(job.clientIndustry, 'Sales & Marketing');
   assert.equal(job.clientCompanySize, 'Small company (2-9 people)');
-});
-
-test('the client’s name after a longer thank you', () => {
-  const name = (review) =>
-    P.fromText(
-      ['Client’s recent history (2)', 'Canoevents and Machika', 'Rating is 5 out of 5.', '5.0', review, 'To freelancer: Neha S.', 'Rating is 5 out of 5.', '5.0',
-        'Great job neha, understood the outcome and completed', 'Oct 2018 - Jan 2019', '33 hrs @ $15.00/hr', 'Billed: $490.00'].join('\n'),
-    ).clientName ?? null;
-  assert.equal(name('Thank you so much for the opportunity, Felipe. It was wonderful working with you.'), 'Felipe');
-  assert.equal(name('Thanks for everything, Maria!'), 'Maria');
-  assert.equal(name('Thanks again for the work, Felipe'), 'Felipe');
-  assert.equal(name('Thank you so much for the opportunity. It was wonderful.'), null);
-  assert.equal(name('Thanks for the project, Looking forward to more.'), null);
-  assert.equal(name('Thanks for the great job, Neha.'), null);
 });
 
 test('the client’s box and recent history, as shown, for the quick find’s question', () => {

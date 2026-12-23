@@ -57,7 +57,10 @@ test('the client; a new client only when asked for', () => {
   for (const f of [{ minRating: 4.8 }, { minReviews: 21 }, { minSpent: 5001 }, { minHires: 13 }, { minHireRate: 61 }]) assert.ok(!ok(f));
   const fresh = { clientRating: null, clientReviews: null, clientSpent: null, clientHires: null, clientHireRate: null };
   assert.ok(!ok({ minSpent: 1 }, fresh));
-  assert.ok(ok({ minSpent: 1, newClients: true }, fresh));
+  assert.ok(ok({ minSpent: 1, newClients: true }, { ...fresh, clientCity: 'Austin' }));
+  // 2.6.0: "only the country known" is checked on romva (it reads who the client is): never here.
+  assert.ok(ok({}, fresh));
+  assert.ok(ok({}, fresh, { card: true }));
   assert.ok(ok({ minHireRate: 50 }, { clientHireRate: null }));
   assert.ok(ok({ countries: 'usa, Canada' }));
   assert.ok(!ok({ countries: 'Canada' }));

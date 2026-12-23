@@ -192,6 +192,7 @@ body.dashboard { padding: 0 1.5vw 32px; }
 .pill-warn { background: color-mix(in srgb, var(--warn) 20%, transparent); color: var(--warn); }
 .pill-bad, .badge-problem { background: color-mix(in srgb, var(--error) 18%, transparent); color: var(--error); }
 .pill-ai, .badge-ai { background: color-mix(in srgb, #a371f7 20%, transparent); color: #a371f7; }
+.badge-mail { background: color-mix(in srgb, #2f81f7 20%, transparent); color: #2f81f7; }
 .pill-quiet, .badge-skipped, .badge-info { background: var(--card); color: var(--muted); border: 1px solid var(--border); line-height: 16px; }
 
 /* Jobs: one row per job */
@@ -327,3 +328,17 @@ a.log-body:hover .log-text { text-decoration: underline; }
 .api-test { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; display: grid; gap: 6px; }
 .api-test-line.ok b { color: var(--ok, #1f9d55); }
 .api-test-line.bad b { color: var(--warn); }
+
+/* 2.8.0: the page "Watch by API" opens */
+.api-url { margin: 8px 0; font-size: 12px; }
+.api-url input { font-family: ui-monospace, Consolas, monospace; font-size: 11px; }
+#api-url-say.bad { color: var(--error); }
+
+/* 2.9.0: Keep watching, the watches it brings back, the page's sign-in */
+.keep-switch { margin: 10px 0 6px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--card); }
+.restoring { margin: 6px 0; }
+.restoring .page { align-items: center; gap: 10px; }
+.dot.dot-busy { background: var(--busy); box-shadow: 0 0 0 0 color-mix(in srgb, var(--busy) 60%, transparent); }
+.dot.dot-warn { background: var(--warn); animation: none; }
+.api-signin:empty { display: none; }
+h2 .chip { margin-left: 6px; vertical-align: middle; font-size: 11px; }

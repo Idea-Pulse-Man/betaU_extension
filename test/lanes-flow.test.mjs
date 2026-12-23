@@ -36,7 +36,7 @@ function area() {
   };
 }
 
-function worker({ backup }) {
+function worker({ backup, answerFails = 0 }) {
   const listeners = {};
   const calls = [];
   const windows = [];
@@ -106,6 +106,12 @@ function worker({ backup }) {
       return reply({ created: 1, jobs: body.jobs.map((j) => ({ id: j.upworkId })) });
     }
     if (path === '/api/upwork/ai-tasks/next') return reply({ task: null });
+    if (path.endsWith('/answer') && answerFails > 0) {
+      answerFails -= 1;
+      return reply({}, 502);
+    }
+    const task = path.match(/^\/api\/upwork\/ai-tasks\/(p\d+)$/);
+    if (task) return reply({ id: task[1], site: 'chatgpt', auto: false, kind: 'proposal', step: 2, question: `Q ${task[1]}`, webSearch: false, status: 'waiting' });
     return reply({});
   };
   const ctx = vm.createContext({
@@ -118,6 +124,7 @@ function worker({ backup }) {
     structuredClone,
     setTimeout: (fn, ms) => setTimeout(fn, Math.min(ms, 50)).unref?.(),
     clearTimeout,
+    AbortSignal,
     setInterval: () => 0,
     clearInterval: () => undefined,
     TextEncoder,
@@ -141,7 +148,7 @@ function worker({ backup }) {
 
 const PEOPLE = JSON.stringify({ client_name: 'Justin', company: { name: 'Acme', website: 'acme.com' }, people: [{ name: 'Justin Reed', role: 'ceo' }] });
 const job = (id, extra = {}) => ({ upworkId: id, url: `https://www.upwork.com/jobs/${id}`, title: `Job ${id}`, clientName: 'Justin', ...extra });
-const asking = async (w) => Object.fromEntries(Object.entries((await w.session.get({ aiTasks: {} })).aiTasks).map(([site, s]) => [site, `${s.item.job.upworkId}:${s.lane}`]));
+const asking = async (w) => Object.fromEntries(Object.entries((await w.session.get({ aiTasks: {} })).aiTasks).map(([, s]) => [s.site, `${s.item.job.upworkId}:${s.lane}`]));
 const line = async (w) => (await w.session.get({ preSave: [] })).preSave.map((i) => i.job.upworkId);
 const answer = (w, id, text = PEOPLE) => w.message({ type: 'betaU:ai-answer', taskId: `job:${id}`, answer: text });
 
@@ -178,7 +185,7 @@ test('a job Gemini did not answer in 5 minutes goes to the backup (not saved wit
   await settle();
   assert.deepEqual(await asking(w), { gemini: '~11:main' });
   const { aiTasks } = await w.session.get({ aiTasks: {} });
-  aiTasks.gemini.startedAt -= 6 * 60_000;
+  Object.values(aiTasks).find((s) => s.site === 'gemini').startedAt -= 6 * 60_000;
   await w.session.set({ aiTasks });
   await w.ctx.takeNextTask();
   await settle();
@@ -224,4 +231,26 @@ test('a backup with a key: romva asks with it while Gemini asks another job, one
   // The key is free again: the next job goes to it (Gemini still asks ~31).
   assert.deepEqual(w.runs.map((r) => r.job), ['~32', '~33']);
   assert.deepEqual(await line(w), []);
+});
+
+test('3.0.0: two proposal steps on ChatGPT run at once, each in its own window', async () => {
+  const w = worker({ backup: null });
+  await settle();
+  await w.message({ type: 'betaU:ai-task', taskId: 'p1' });
+  await w.message({ type: 'betaU:ai-task', taskId: 'p2' });
+  const open = w.windows.filter((x) => x.url.startsWith('https://chatgpt.com/'));
+  assert.equal(open.length, 2);
+  assert.deepEqual(w.asked.map((a) => a.task.id).sort(), ['p1', 'p2']);
+  await w.message({ type: 'betaU:ai-answer', taskId: 'p1', answer: '===BEGIN===\nHi\n===END===' });
+  assert.deepEqual(open.map((x) => Boolean(x.closed)), [true, false]);
+});
+
+test('3.0.2: a hand-in romva fails is tried again, and the window closes', async () => {
+  const w = worker({ backup: null, answerFails: 1 });
+  await settle();
+  await w.message({ type: 'betaU:ai-task', taskId: 'p1' });
+  await w.message({ type: 'betaU:ai-answer', taskId: 'p1', answer: '===BEGIN===\nHi\n===END===' });
+  for (let i = 0; i < 20 && !w.windows[0].closed; i += 1) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(w.windows[0].closed, true);
+  assert.ok(w.local.data.log.some((e) => /trying again/.test(e.text)));
 });

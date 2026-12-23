@@ -23,6 +23,26 @@ out, stops watching and says why. **Sign out** only forgets the token in this Ch
 The romva address is `https://romva.space`. To use a local server, open **Server** on the sign-in form (for example
 `http://localhost:4000`).
 
+### betaU from romva (2.7.0, PLAN.md section 3 C)
+
+- **Build + upload in one go:** double-click `upload.bat`. It runs the build below, then sends the zip to romva
+  (`POST /api/upwork/betau`, as Upwork → Tokens does). It signs in with an **Upwork token of an Upwork Admin**
+  (romva → Upwork → Tokens → make one for an Upwork Admin); a user's token is refused. The first time it asks for the
+  token and keeps it in `%USERPROFILE%\.betau-upload.json` (never in this folder), so later runs ask nothing; a revoked
+  or expired token is forgotten and asked for again. `BETAU_UPLOAD_TOKEN` instead of asking. Another server:
+  `upload.bat http://localhost:4000` or `ROMVA_URL`.
+- **Making a release:** double-click `build.cmd` (or `node tools/build.mjs`). It empties `production/` and writes
+  `production/betaU/` (the built extension, for chrome://extensions → Load unpacked) and
+  `production/betaU-<version>.zip`: only the extension's own files (the manifest, scripts, pages, styles, icons), the
+  scripts without comments or spacing (esbuild, every name kept). Upload the zip on romva: **Upwork → Tokens → betaU → Upload a new betaU (.zip)**. romva keeps only those files even from a zip of
+  the whole folder (no .git, tests or notes).
+- **Getting it:** each Upwork user downloads the newest on the **Upwork Dashboard** (**Download betaU**), as their own
+  copy: `romva-copy.json` carries its id, and betaU sends it with every call (`X-BetaU-Copy`). The Tokens page says
+  when a token is used with another user's copy.
+- **New version:** romva's token answer says the newest betaU on romva (asked again every 30 minutes); when it is
+  newer, the dashboard shows **betaU X is on romva: Download** (to the Upwork Dashboard). Unzip it over the old
+  folder and press **Reload** in `chrome://extensions`.
+
 ## Use
 
 | What | How |
@@ -88,14 +108,20 @@ Two sources, merged in `lib/upwork-parse.js`:
 2. The page's visible text ("Proposals: 10 to 15", "$45.00 - $70.00 Hourly", "Payment method verified", ...) and a
    few page elements (title, description, skills, client country), read by `content.js`.
 
-Upwork does not show the client's name. It is taken from "Client's recent history": the first name most freelancers use
-in their reviews ("Allan is one of the best clients…"). What the client wrote ("To freelancer: …") is left out, so a
-freelancer's name is not taken. When no review names the client clearly, the name stays empty.
+**Who the client is is read on romva (2.6.0, PLAN.md section 3 B), not here.** Upwork does not show the client's
+name; romva's rules (no AI) read it from "Client's recent history" and the description, and the company from the
+description when Upwork's own data has none. betaU only sends what the page shows: Upwork's data, the description, the
+client's box, and the history as shown (`context.history`, with the "To freelancer:" parts; from the Upwork API refresh,
+`context.historyItems`: each review and its freelancer). It sends no name, and no company of its own reading.
 Before a job is saved, every review is opened first (`lib/reviews.js`): "View more" is pressed until no more come, for up
 to 20 seconds. Only buttons in "Client's recent history" are pressed. A watch does this only for jobs that match the filters.
-The company comes from Upwork's own data when it is there, else from the description when it says it outright
-("Company: Acme", "At Acme, we…"). The industry and company size ("Sales & Marketing", "Small company (2-9 people)") are read only
-from what "About the client" shows. All are plain text rules: reading and saving jobs uses no AI and sends nothing to one.
+The industry, company size, city and country ("Sales & Marketing", "Small company (2-9 people)") are read only from what
+"About the client" shows. Reading and saving jobs uses no AI and sends nothing to one.
+
+What needs who the client is is decided by romva too: "Hide clients known only by their country" (the switch stays on
+the dashboard; betaU sends it with the job), a client searched before with nobody found, and a watch's job whose quick
+find found nothing (or did not answer) and that names nobody. romva answers `skip` (before the save) or `skipped` (in
+the save's answer), and betaU logs it as a job that does not match.
 
 Upwork changes its pages from time to time. When the dashboard's last job says details were "Not found on the page",
 those are the parts to update in `lib/upwork-parse.js` (and `readDom` in `content.js`).
@@ -185,8 +211,9 @@ Since 1.5.2 the model and effort in the window are the ones set on romva's Upwor
 the quick find and for Find people / Find contact info (romva sends them as `choice` with each search). The light / deep
 choices above are only used with an older romva that sends none.
 
-Every call says betaU's version (`X-BetaU-Version`): romva's study log notes the jobs where an AI found the client's
-name, company or website in the job's own text and these rules missed it, so the next betaU can find them without AI.
+Every call says betaU's version (`X-BetaU-Version`). romva's study log notes the jobs where an AI found the client's
+name, company or website in the job's own text and romva's rules missed it; the rules are fixed on romva (one
+update.bat), with no new betaU.
 
 One search per AI at a time, 10 minutes at most; different AIs run side by side (1.6.1: a Gemini quick find does not wait for a ChatGPT Find people). When the AI is signed out, or wants a "verify you are human" check, the window
 stays open: sign in there and search again. Sign in to your AIs in this Chrome first.
@@ -244,7 +271,7 @@ Upwork's preview panel and its close button were matched from the user's screens
 Upwork's search page asks Upwork's API itself: `POST https://www.upwork.com/api/graphql/v1?alias=userJobSearch`,
 signed in as you (your cookies, and the headers the page sends). A job's preview or page makes another request for the
 job's details. A page watched from the dashboard's **Watch by Upwork API** panel (next to *Pick a page to watch*;
-press **Watch by API** next to an open search page) is not refreshed: betaU sends those same requests again from that
+press **Watch by API**: it opens the saved search page in a new tab, 2.8.0; the page is kept in the box above the button and can be changed) is not refreshed: betaU sends those same requests again from that
 tab, in the page's own world, instead of reloading the page and clicking each job. Its card says **Upwork API** and its
 rules are only *Check for new jobs every …* and *Read the next job every …*; *Rules for new API watches* holds what a
 new one starts with (default 5 min and 30 s). A page watch (Watch, the romva button, Alt+W) refreshes by *Whole page*
@@ -285,6 +312,36 @@ A short copy of each search, details and history answer (no headers, lists cut t
 your messages or profile), to
 check betaU's reading of Upwork's fields against the live shapes. `lib/upwork-api.js` reads the answers;
 `test/api.test.mjs` tests it on the shapes known so far.
+
+## The API watch is the main one; Keep watching (2.9.0)
+
+The romva button and Alt+W on an Upwork search page now start a *Watch by Upwork API* (on a Find Work page they open
+your saved search page and watch that). *Watch as a page* is the second way, on the dashboard.
+
+**Keep watching** (on by default, a switch in the API panel) keeps an API watch going until you press Stop or sign betaU
+out (`keep.js`, local `keeps`):
+
+- Chrome restarted, or betaU reloaded or updated: the same search page is watched again (the tab Chrome reopened, or a
+  new background tab);
+- the watched tab closed, crashed or left Upwork: reopened a minute later (*Forget* on the dashboard lets it go);
+- signed out of Upwork: one Telegram alert; the sign-in tab is not touched while it is in front of you; as soon as it
+  leaves Upwork's sign-in page, the watch starts again;
+- watchdog: no check worked for 3 checks (10 min at least): the tab is reloaded; still nothing: closed and opened fresh.
+
+While it brings a watch back, romva hears "watching" (no alert). Three failed tries in a row are one alert, and it keeps
+trying (every 15 min at most).
+
+**The page's sign-in.** Upwork refuses it after a while (401). Then the page searches again in place (a new sign-in),
+rechecked a minute later; refused again: the tab is reloaded. How long each sign-in lasted is kept (local `signInLife`,
+the last 8, no token). From then on, when the newest one is expected to end before the next check, the page searches
+again in place just before. If that gave no new sign-in, betaU stops renewing early on that page. The API card shows the
+checks by the API and those that went the page's way, and Keep watching's restarts; the panel shows the sign-in's age
+and expected end.
+
+2.9.1, learning how the page renews its sign-in (PLAN.md section 5 3B): each Upwork request's path (a GraphQL one
+with its alias), method, status and the names of the cookies its answer sets stay a minute in the worker's memory.
+When the page sends a sign-in not seen before, or an answer sets a sign-in cookie, the 20 seconds before are kept in
+`chrome.storage.local` `signInRenewals` (the last 20). No address values, headers, cookie values or tokens are kept.
 
 ## An API watch reads with betaU's own queries (2.0.6)
 
@@ -338,16 +395,46 @@ The dashboard's right column has two tabs:
 The tab and filters you pick are remembered. The lists are redrawn only when something changes, so an open row and
 the scroll stay where they are.
 
+## Proposal emails from the mail signed in in this Chrome (2.5.0)
+
+On romva (My profile → Mail, or the ▾ beside **Apply** on a job's Proposal tab) a mailbox can be **Mail signed in in
+this browser**: Gmail, Outlook.com or Outlook for work or school, with no password. **Apply** with it (or its **Test**):
+
+1. romva makes the email (the final letter in the job's HTML style, the title as the subject, the US cold-email
+   footer) and the page gives betaU only its id (`romva-bridge.js`).
+2. betaU takes it from romva with its token (`GET /api/upwork/mail-tasks/:id`): once only, so a click never sends
+   twice (`mail.js`).
+3. It opens the compose page in a window (`lib/mail-compose.js`): Gmail as that account (`authuser`), or Outlook's
+   compose link, with To and Subject in the address.
+4. In the page (`lib/mail-send.js`): Gmail must be signed in as the mailbox's address (the page title says which); the
+   letter goes in as HTML (a paste, else inserted HTML, else written in; never twice); Send is pressed; betaU waits
+   until the page shows it went (Gmail's "Message sent", or the compose page closing) and while "Undo" can still take it
+   back.
+5. It tells romva (`POST …/sent`: the job is marked Applied there; or `…/failed` with the reason) and closes the window.
+
+Signed out (a sign-in page instead of the mailbox) or signed in as another account: nothing is sent, the window stays
+in front to sign in there, and romva says why. Send pressed but not seen going out: the window stays, and the reason
+says to look in the Sent folder before sending again. One email at a time, 4 minutes at most. The log's **Mail** chip
+shows each step.
+
+The email goes out under the account's own name (not the bidder's), with no List-Unsubscribe header; the footer's
+"no more emails" line is in every email. Gmail and Outlook may change some of the HTML's look. Tested on stand-in pages
+only (`node test/mail-send-page.mjs`), not yet on live Gmail or Outlook.
+
 ## The watch and Telegram
 
 While a page is watched, betaU tells romva every minute (`POST /api/upwork/watch`), and once when it stops. A stop you
 did not ask for (the watched tab closed, signed out of Upwork), or no word for 15 minutes (Chrome closed), is a
 "betaU stopped" Telegram alert on romva (Upwork → My profile → Telegram). Pressing Stop sends nothing.
+2.9.0: an API watch Keep watching brings back sends no alert while it does; signed out of Upwork, or 3 failed tries, is
+one alert.
 
 ## Tests
 
 ```bash
 node --test test/*.test.mjs
+node test/hidden-ai-window.mjs    # 2.4.0, needs Chrome + puppeteer-core
+node test/mail-send-page.mjs      # 2.5.0, needs Chrome + puppeteer-core
 ```
 
 ## Files
@@ -358,12 +445,14 @@ node --test test/*.test.mjs
 | `background.js` | Sign-in with a token, reading and saving a job |
 | `watch.js` | Watching pages (1.8.0: several, each with its own rules): cards, filters on the card, preview or tab, refresh, Cloudflare, Alt+W |
 | `content.js`, `content.css` | On upwork.com: the Save button, the job's visible details, a page's job links |
+| `keep.js` | 2.9.0, Keep watching: an API watch brought back until Stop (restarts, closed tab, Upwork sign-in), the watchdog |
 | `gql-hook.js`, `gql.js`, `lib/upwork-api.js` | 1.9.0, refresh method "Upwork API": the page's own Upwork API requests noted (page world), sent again from the watched tab, their answers read |
 | `lib/upwork-parse.js` | Reading a job from Upwork's data and from its text; shared by both |
 | `lib/filter.js` | The filter options, checking a job against them, and the Upwork search link |
 | `lib/reviews.js` | Opens every review of the client ("View more") before a job is read |
 | `ai.js` | An AI asked in a new window, for a search started on romva |
-| `romva-bridge.js` | On romva.space: says betaU is here and whose it is, passes a search's id on |
+| `romva-bridge.js` | On romva.space: says betaU is here and whose it is, passes a search's id (and an email's id) on |
+| `mail.js`, `lib/mail-compose.js`, `lib/mail-send.js` | 2.5.0: a proposal email sent from the Gmail or Outlook signed in in this Chrome |
 | `lib/ai-ask.js`, `tools/sync-ai-ask.mjs` | Typing into an AI and reading its answer: altv's copy, made by the script |
 | `filter-panel.js` | The dashboard's filter sidebar |
 | `popup.html`, `popup.js`, `popup.css` | The dashboard, a full tab (the betaU icon opens it, or brings the open one to the front) |
@@ -377,5 +466,6 @@ romva's: romva keeps the focus. Only `https://www.upwork.com/` pages. Without be
 ## romva API used
 
 `GET /api/upwork/token`, `GET /api/upwork/jobs/ids`, `POST /api/upwork/jobs`, `GET /api/upwork/ai-tasks/next`, `GET /api/upwork/ai-tasks/:id`,
-`POST /api/upwork/ai-tasks/:id/answer`, `POST /api/upwork/ai-tasks/:id/failed` and `POST /api/upwork/watch`, each with
+`POST /api/upwork/ai-tasks/:id/answer`, `POST /api/upwork/ai-tasks/:id/failed`, `GET /api/upwork/mail-tasks/:id`,
+`POST /api/upwork/mail-tasks/:id/sent`, `POST /api/upwork/mail-tasks/:id/failed` (2.5.0) and `POST /api/upwork/watch`, each with
 `Authorization: Bearer rmu_…`. The token opens nothing else. See the backend README, section 6.13.

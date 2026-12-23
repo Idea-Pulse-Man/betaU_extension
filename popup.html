@@ -12,6 +12,7 @@
       <span class="chip" id="version"></span>
       <span class="spacer"></span>
       <span class="chip chip-accent" id="today" hidden></span>
+      <a class="chip chip-accent" id="newer" target="_blank" rel="noopener" hidden></a>
       <div class="account" id="account" hidden>
         <div class="account-who" id="who"></div>
         <div class="muted small" id="level"></div>
@@ -52,28 +53,39 @@
 
           <section class="panel">
             <div class="panel-head">
-              <h2>Pick a page to watch</h2>
+              <h2>Watch by Upwork API <span class="chip chip-accent">main</span></h2>
             </div>
-            <p class="muted small">Open an Upwork search in Chrome and set Upwork’s own filters there (keywords, category, budget…). Then press the <b>romva button</b> on that page or <b>Alt+W</b>, or press <b>Watch</b> below. betaU’s filters on the left then check every new job.</p>
-            <ul class="pages" id="pages"></ul>
+            <p class="muted small">No reload and no preview: every few minutes betaU sends Upwork’s job search with that page’s settings from inside its tab, signed in as the page is, and reads each new job in full by Upwork’s job-details request (client, reviews, category). The tab only has to stay open. <b>Watch by API</b> opens the page below in a new tab and watches it; the romva button or <b>Alt+W</b> on an Upwork search page watches that page. betaU’s filters on the left then check every new job.</p>
+            <label class="api-url">Upwork search page to watch
+              <input type="url" id="api-url" spellcheck="false" placeholder="https://www.upwork.com/nx/search/jobs?…">
+            </label>
             <div class="row wrap">
-              <button class="secondary" id="open-search">Open an Upwork search with my filters</button>
-              <span class="muted small">It opens in a new tab and is not watched yet: adjust it, then watch it.</span>
+              <button id="api-watch-btn">Watch by API</button>
+              <button class="ghost small" id="api-url-reset">Back to the default page</button>
+              <span class="muted small" id="api-url-say"></span>
             </div>
-          </section>
-
-          <section class="panel">
-            <div class="panel-head">
-              <h2>Watch by Upwork API</h2>
-            </div>
-            <p class="muted small">No reload and no preview: every few minutes betaU sends Upwork’s job search with that page’s settings from inside its tab, signed in as the page is, and reads each new job in full by Upwork’s job-details request (client, reviews, category). The tab only has to stay open. Set Upwork’s filters on a search page, then press <b>Watch by API</b> next to it. betaU’s filters on the left then check every new job.</p>
-            <ul class="pages" id="api-pages"></ul>
+            <p class="muted small">To change it: set Upwork’s filters on a search page, copy its address here. It is saved as you leave the box.</p>
+            <label class="fp-switch keep-switch"><span class="grow"><b>Keep watching</b><span class="muted small" style="display:block">An API watch comes back by itself until you press Stop: after Chrome or betaU restarts, a closed tab, signing back in to Upwork, or when no check works for a while.</span></span><input type="checkbox" id="keep-watching"><span class="fp-track" aria-hidden="true"></span></label>
+            <ul class="pages restoring" id="restoring" hidden></ul>
+            <p class="muted small api-signin" id="api-signin"></p>
             <div class="row wrap">
               <button class="secondary" id="api-test-btn">Test Upwork API</button>
               <span class="muted small">Sends betaU’s own Upwork search (the settings of your last-used Upwork search tab) and reads the newest job in full. Nothing is saved to romva.</span>
             </div>
             <div class="api-test" id="api-test" hidden></div>
-            <p class="muted small">betaU uses the sign-in the page itself sends (it notes it when the page searches or opens a preview, in Chrome’s memory only). Not noted yet (betaU or Chrome just started): the first check searches once by the page’s search box. When the API does not work (signed out of Upwork, Cloudflare’s check), that check or that job goes the page’s way.</p>
+            <p class="muted small">betaU uses the sign-in the page itself sends (it notes it when the page searches or opens a preview, in Chrome’s memory only). Not noted yet (betaU or Chrome just started): the first check searches once by the page’s search box. Upwork refuses a sign-in after a while: the page searches again in place (a new sign-in), and if that is refused too the tab is reloaded. Once betaU has learned how long a sign-in lasts, it renews it in the page just before it ends.</p>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <h2>Watch as a page <span class="muted small">(the second way)</span></h2>
+            </div>
+            <p class="muted small">Open an Upwork search in Chrome and set Upwork’s own filters there (keywords, category, budget…). Then press <b>Watch as a page</b> below: betaU reloads the page every few minutes and reads each job in its preview. (The romva button and Alt+W now watch by Upwork API.) betaU’s filters on the left then check every new job.</p>
+            <ul class="pages" id="pages"></ul>
+            <div class="row wrap">
+              <button class="secondary" id="open-search">Open an Upwork search with my filters</button>
+              <span class="muted small">It opens in a new tab and is not watched yet: adjust it, then watch it.</span>
+            </div>
           </section>
 
           <section class="panel" id="here" hidden></section>
@@ -85,17 +97,17 @@
 
           <section class="panel" id="last" hidden></section>
 
-          <details class="panel defaults" id="defaults">
-            <summary><h2>Rules for new page watches</h2><span class="muted small" id="defaults-say"></span></summary>
-            <p class="muted small">A page you start watching (Watch, the romva button, Alt+W) gets these. Each watched page has its own rules: change them on its card above.</p>
-            <div id="defaults-rules"></div>
-          </details>
-
           <details class="panel defaults" id="api-defaults">
             <summary><h2>Rules for new API watches</h2><span class="muted small" id="api-defaults-say"></span></summary>
             <p class="muted small">A page you watch by Upwork API gets these. Each API watch has its own rules: change them on its card above.</p>
             <div id="api-defaults-rules"></div>
           </details>
+          <details class="panel defaults" id="defaults">
+            <summary><h2>Rules for new page watches</h2><span class="muted small" id="defaults-say"></span></summary>
+            <p class="muted small">A page you watch as a page (Watch as a page) gets these. Each watched page has its own rules: change them on its card above.</p>
+            <div id="defaults-rules"></div>
+          </details>
+
 
           <div class="footer-links">
             <a id="open-romva" href="#" target="_blank" rel="noreferrer">Open Upwork Jobs on romva</a>
@@ -114,6 +126,7 @@
           <div class="chips" id="activity-chips" role="group" aria-label="Show"></div>
           <ol id="jobs" class="activity-list" hidden></ol>
           <ol id="log" class="activity-list"></ol>
+          <p class="muted small">The log is also sent to romva and kept there for 30 days. romva’s top admin can download it. Clear empties it only here.</p>
         </section>
       </div>
     </section>

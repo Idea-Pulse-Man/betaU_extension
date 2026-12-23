@@ -70,9 +70,14 @@ function aiChatUrl(site, search = true) {
 }
 
 /*
- * One search per AI at a time, different AIs side by side (1.6.1): Gemini's quick find
- * does not wait for a ChatGPT Find people. storage.session `aiTasks`: { [site]: state }.
+ * Different AIs side by side (1.6.1), and since 3.0.0 several searches of the same AI too
+ * (user, 2026-12-21: "make multi process working"): the user's own searches (a proposal step,
+ * Find people, Find contact info) each get their own window, up to MAX_WINDOWS per AI; the
+ * quick finds stay one per AI. storage.session `aiTasks`: { [taskId]: state }.
  */
+const MAX_WINDOWS = 4;
+/** A quick find (a job waiting to be saved, or romva's queued one), not a search the user started. */
+const isQuickFind = (state) => Boolean(state.local || state.auto);
 let aiLock = Promise.resolve();
 /** One change of the AIs' states at a time. `change(map)` → the new map, or null (unchanged). */
 function withAi(change) {
@@ -89,21 +94,21 @@ async function aiStates() {
   const { aiTasks = {} } = await session.get({ aiTasks: {} });
   return aiTasks;
 }
-const aiStateOf = async (site) => (await aiStates())[site] || null;
+const aiStateById = async (taskId) => (await aiStates())[taskId] || null;
+const aiStatesOf = async (site) => Object.values(await aiStates()).filter((s) => s.site === site);
 const aiStateWhere = async (test) => Object.values(await aiStates()).find(test) || null;
-const setAiState = (state) => withAi((map) => ({ ...map, [state.site]: state }));
+const setAiState = (state) => withAi((map) => ({ ...map, [state.taskId]: state }));
 /**
- * That search's state gone (another search of the same AI started since is left alone):
- * { left, removed }. Not removed: another call ended it already (the minute's alarm and the
- * next look can find the same late search at once), so it is not ended twice.
+ * That search's state gone: { left, removed }. Not removed: another call ended it already (the
+ * minute's alarm and the next look can find the same late search at once), so it is not ended twice.
  */
 async function takeAiState(state) {
   let removed = false;
   const left = await withAi((map) => {
-    if (!map[state.site] || map[state.site].taskId !== state.taskId) return null;
+    if (!map[state.taskId]) return null;
     removed = true;
     const next = { ...map };
-    delete next[state.site];
+    delete next[state.taskId];
     return next;
   });
   return { left, removed };
@@ -122,8 +127,9 @@ async function pauseAi(site, ms) {
   await session.set({ aiPaused: { ...aiPaused, [site]: ms ? Date.now() + ms : 0 } });
 }
 
-/** Each AI's window a little apart, so two open at once do not hide each other. */
-const windowLeft = (site) => 40 + Math.max(0, Object.keys(AI_NAMES).indexOf(site)) * 60;
+/** Each AI's window a little apart, so two open at once do not hide each other (`nth`: that AI's nth window open, from 0). */
+const windowLeft = (site, nth = 0) => 40 + Math.max(0, Object.keys(AI_NAMES).indexOf(site)) * 60 + nth * 30;
+const windowTop = (nth = 0) => 40 + nth * 30;
 
 function tabLoaded(tabId, ms = 60_000) {
   return new Promise((resolve) => {
@@ -144,8 +150,87 @@ function tabLoaded(tabId, ms = 60_000) {
 /** Types the question in the tab's AI and waits for the whole answer (it comes back as a message). */
 async function askInTab(tabId, task) {
   await tabLoaded(tabId);
+  // 2.4.0: the page is marked as betaU's, so lib/ai-render-shim.js keeps it drawing while hidden.
+  await chrome.scripting.executeScript({
+    target: { tabId },
+    func: () => {
+      document.documentElement.setAttribute('data-betau-ask', '');
+      document.dispatchEvent(new Event('betau-render-pump'));
+    },
+  });
   await chrome.scripting.executeScript({ target: { tabId }, files: ['lib/ai-ask.js'] });
   await chrome.scripting.executeScript({ target: { tabId }, func: (t) => void window.__betaUAsk(t), args: [task] });
+  if (String(task.message || '').includes('===END===')) {
+    // 3.0.4: in every frame, with the reader that does not need ChatGPT's element names (lib/end-read.js).
+    await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: ['lib/end-read.js'] });
+    await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: watchEndLine, args: [task.id, END_LINE_HOLD_MS] });
+  }
+}
+
+/**
+ * 3.0.1 (user 2026-12-21, "again same mistake"): a proposal step's ChatGPT window kept its whole
+ * answer, ===END=== line and end buttons on screen for minutes and betaU never took it (lib/ai-ask.js,
+ * altv's copy, saw no end). This watcher in the same window takes an answer whose ===END=== line
+ * is there and has held still END_LINE_HOLD_MS, and says what the page showed, so the log tells why ai-ask missed it.
+ */
+const END_LINE_HOLD_MS = 8000;
+function watchEndLine(taskId, holdMs) {
+  if (window.__betaUEndWatch === taskId) return;
+  window.__betaUEndWatch = taskId;
+  let seen = '';
+  let since = 0;
+  let sentAt = 0;
+  let sends = 0;
+  const timer = setInterval(() => {
+    if (window.__betaUEndWatch !== taskId) return clearInterval(timer);
+    if (typeof window.__betaUEndRead !== 'function') return;
+    const read = window.__betaUEndRead();
+    const text = read.text;
+    if (!/===END===/.test(text)) {
+      seen = '';
+      return;
+    }
+    if (text !== seen) {
+      seen = text;
+      since = Date.now();
+      return;
+    }
+    if (Date.now() - since < holdMs) return;
+    // 3.0.2: sent again every 15 s while this window is open (one send could be lost); betaU closes it once taken.
+    if (sentAt && Date.now() - sentAt < 15_000) return;
+    sentAt = Date.now();
+    sends += 1;
+    document.documentElement.setAttribute('data-betau-end-sent', String(sends));
+    const heading = /(^|\n)\s*ChatGPT said:?\s*(\n|$)/i.test(document.body.innerText || '');
+    try {
+      const page = { shown: document.visibilityState, focused: document.hasFocus(), stop: read.stop, heading, sends, how: read.how, diag: sends === 1 ? read.diag : '' };
+      const sent = chrome.runtime.sendMessage({ type: 'betaU:ai-end-line', taskId, answer: text, page });
+      if (sent && typeof sent.catch === 'function') sent.catch(() => {});
+    } catch {
+      // Cut off from betaU (reloaded): nothing to tell.
+      clearInterval(timer);
+    }
+  }, 1000);
+}
+
+/** The watcher's answer: taken when the search is still open (ai-ask did not hand it in first). */
+async function endLineSeen({ taskId, answer, page = {} }) {
+  const state = await aiStateById(taskId);
+  if (!state || typeof answer !== 'string') return;
+  // A hand-in of this search is going now (ai-ask's, or an earlier send): the window sends again in 15 s.
+  const since = finishing.get(taskId);
+  if (since && Date.now() - since < FINISH_HOLD_MS) return;
+  const what = state.kind === 'proposal' ? `proposal step ${state.step ?? '?'}` : 'the answer';
+  const why = [
+    `page ${page.shown || '?'}${page.focused ? ' and focused' : ''}`,
+    page.stop ? 'a Stop button was still there' : 'no Stop button',
+    page.heading === false ? 'no "ChatGPT said" heading' : null,
+    page.sends > 1 ? `sent ${page.sends} times by the window` : null,
+    page.how ? `read from the ${page.how}` : null,
+    page.diag ? `page: ${page.diag}` : null,
+  ].filter(Boolean);
+  await log('ai', `${aiName(state.site)}: ${what} ended with ===END=== but was not taken; taken now (${why.join(', ')}).`);
+  await finishAiTask({ taskId, answer });
 }
 
 /**
@@ -201,21 +286,23 @@ async function startAiTask(taskId, options = {}) {
 async function openAiTask(taskId, { auto = false, site: knownSite = null } = {}) {
   if (!(await signedIn())) throw new Error('betaU is not signed in. Open betaU and paste your token.');
   // Which AI first (a peek leaves the search waiting on romva): only that AI's window has to be free.
-  const site = knownSite || (await api(`/api/upwork/ai-tasks/${encodeURIComponent(taskId)}?peek=1`)).site;
-  const now = await aiStateOf(site);
-  if (isLive(now)) {
-    if (now.taskId === taskId) return { ok: true };
-    if (auto || !now.auto) throw new Error(`betaU is asking ${aiName(now.site)} for another search now. Try again when it is done.`);
-    // A job waiting to be saved goes back to the front of the line; a quick find of romva's stops.
-    if (now.local) await endAiTask(now, null, { requeue: true });
-    else await endAiTask(now, 'Stopped for a search started on romva.');
-  } else if (now) {
-    await endAiTask(now, `The AI did not answer in ${limitOf(now) / 60_000} minutes.`);
-  }
+  // (takeNextTask knows the site and whether it is a queued quick find; the page's click peeks.)
+  const peek = knownSite ? null : await api(`/api/upwork/ai-tasks/${encodeURIComponent(taskId)}?peek=1`);
+  const site = knownSite || peek.site;
+  const queued = peek ? Boolean(peek.auto) : auto;
+  if (await aiStateById(taskId)) return { ok: true };
+  // 3.0.0: several at once. Searches past their time end first (their windows close).
+  for (const old of await aiStatesOf(site)) if (!isLive(old)) await endLate(old);
+  const open = await aiStatesOf(site);
+  // romva's queued quick find: one per AI (the user's own searches run beside it).
+  if (queued && open.some(isQuickFind)) throw new Error(`betaU is already asking ${aiName(site)} for a quick find.`);
+  const mine = open.filter((s) => !isQuickFind(s));
+  if (!queued && mine.length >= MAX_WINDOWS) throw new Error(`betaU is asking ${aiName(site)} for ${mine.length} searches now (${MAX_WINDOWS} at most). Try again when one is done.`);
   const task = await api(`/api/upwork/ai-tasks/${encodeURIComponent(taskId)}`);
   // 1.8.3: romva says whether the AI may search the web (a proposal step that only writes: no).
   const webSearch = task.webSearch !== false;
-  const made = await chrome.windows.create({ url: aiChatUrl(task.site, webSearch), type: 'popup', width: 520, height: 720, left: windowLeft(task.site), top: 40, focused: !auto });
+  const nth = open.length % 6;
+  const made = await chrome.windows.create({ url: aiChatUrl(task.site, webSearch), type: 'popup', width: 520, height: 720, left: windowLeft(task.site, nth), top: windowTop(nth), focused: !auto });
   const tabId = made.tabs?.[0]?.id;
   if (!tabId) throw new Error('betaU could not open a window.');
   const level = task.level === 'light' ? 'light' : 'deep';
@@ -324,9 +411,9 @@ async function waitBeforeSave(item) {
   if (asking) {
     if (byHand && asking.item.source !== 'page') {
       await withAi((map) => {
-        const now = map[asking.site];
-        if (!now || now.taskId !== asking.taskId) return null;
-        return { ...map, [asking.site]: { ...now, item: { ...now.item, source: 'page', tabId: item.tabId ?? now.item.tabId } } };
+        const now = map[asking.taskId];
+        if (!now) return null;
+        return { ...map, [asking.taskId]: { ...now, item: { ...now.item, source: 'page', tabId: item.tabId ?? now.item.tabId } } };
       });
     }
     return { ok: true, already: 'asking' };
@@ -367,51 +454,8 @@ async function tryOtherLane(item, lane, site) {
   return true;
 }
 
-/** Upwork's "Individual" (a personal account) and the like: no company (1.8.7). */
-const NOT_A_COMPANY =
-  /^(?:an? )?(?:individual(?: client)?|private(?: client| person| individual)?|personal|self[- ]employed|freelancer?|independent|confidential|undisclosed|not (?:specified|disclosed|given)|n\/?a|none|unknown|stealth(?: startup| mode)?)$/i;
-/** Upwork's company size, not a name: "Small company (2-9 people)", "Mid-sized company", "Large company" (1.8.8). */
-const COMPANY_SIZE =
-  /^(?:an? )?(?:(?:very )?(?:small|mid-?sized?|medium(?:-sized)?|large|big|tiny)(?: (?:company|business|team|firm|agency|organi[sz]ation))?|enterprise|startup|start-up|smb|sme)(?:\s*\(.*\))?$/i;
-const realCompany = (name) => {
-  const text = String((name && typeof name === 'object' ? name.value : name) ?? '').trim().replace(/[.!]+$/, '');
-  return text && !NOT_A_COMPANY.test(text) && !COMPANY_SIZE.test(text) ? text : '';
-};
-
-/** The job page names nobody: no name, no company ("Individual" is none); a city or country at most. */
-function pageKnowsNobody(job) {
-  return !job.clientName && !realCompany(job.clientCompany) && !(job.clientNames && job.clientNames.length);
-}
-
-/**
- * The quick find answered but found nothing about the client (1.6.6): no name,
- * no company, no website, no company LinkedIn/email/phone, nobody under
- * "people"; only a city or country at most, or no JSON at all. A name or
- * company betaU read on the page itself counts as found ("Individual" does not).
- */
-function foundNothing(answer, job) {
-  if (!pageKnowsNobody(job)) return false;
-  const text = String(answer || '');
-  const start = text.indexOf('{');
-  const end = text.lastIndexOf('}');
-  let a;
-  try {
-    a = JSON.parse(text.slice(start, end + 1));
-  } catch {
-    return true;
-  }
-  if (!a || typeof a !== 'object') return true;
-  const real = (v) => {
-    const s = String((v && typeof v === 'object' ? v.value : v) ?? '').trim();
-    return s !== '' && !/^(unknown|not (known|found|available)|n\/?a|none|null|-+|\?)$/i.test(s);
-  };
-  const company = a.company && typeof a.company === 'object' ? a.company : {};
-  // An AI's "Individual" under company.name is no company either.
-  const any = [a.client_name, a.poster_name, company.website, company.linkedin, company.email, company.phone].some(real) || Boolean(realCompany(company.name) && real(company.name));
-  const more = [company.more_emails, company.more_phones].some((list) => Array.isArray(list) && list.some(real));
-  const people = Array.isArray(a.people) && a.people.some((p) => p && typeof p === 'object' && real(p.name));
-  return !any && !more && !people;
-}
+// 2.6.0: whether a watch's job names nobody and its quick find found nothing is decided on romva
+// (client-read.ts, PLAN.md section 3 B): betaU sends the job with the answer, romva says if it was skipped.
 
 /*
  * The quick find with the user's API key (1.6.7): romva asks the AI before the
@@ -584,25 +628,12 @@ async function removeAiWaiting(kind, id) {
 
 /** The waiting job to romva, once, with what its AI said (`quickFind`; null: nothing, romva searches after the save); a toast in the tab it was saved from. */
 async function saveWaiting(item, quickFind) {
-  // A watch's job the quick find found nothing about is skipped: not sent to romva (it stays seen,
-  // so the watch does not open it again). Saved by hand, it is saved all the same; an AI that did
-  // not answer (signed out, a check, no window) is no finding: the job is saved, as before.
-  if (item.source === 'watch' && quickFind?.answer !== undefined && foundNothing(quickFind.answer, item.job)) {
-    await log('info', `Skipped: ${aiName(quickFind.site)} found nothing about the client (only city/country at most) · ${item.job.title}`, { url: item.job.url });
-    await track({ id: item.job.upworkId, state: 'skipped', note: `${aiName(quickFind.site)} found nothing about the client` });
-    // 2.3.0: romva notes the client, so their next job is not asked about again (an older romva: nothing happens).
-    await api('/api/upwork/quick-find/nobody', { method: 'POST', body: { job: forRomva(item.job), site: quickFind.site } }).catch(() => undefined);
-    return;
-  }
-  // 1.8.7 (user, 2026-12-07): the AI did not answer (a timeout, no window, signed out) and the page
-  // names nobody — "Individual" and a country, say — so there is nothing to go on: skipped too.
-  if (item.source === 'watch' && quickFind?.failed && pageKnowsNobody(item.job)) {
-    await log('info', `Skipped: ${aiName(quickFind.site)} did not answer, and the job names nobody (only city/country at most) · ${item.job.title}`, { url: item.job.url });
-    await track({ id: item.job.upworkId, state: 'skipped', note: `${aiName(quickFind.site)} did not answer and the job names nobody` });
-    return;
-  }
+  // 2.6.0: a watch's job the quick find found nothing about (or that did not answer) and that names nobody
+  // is not kept by romva, which says so (`skipped`, logged by sendJob) and notes the client itself; it stays
+  // seen, so the watch does not open it again. Saved by hand, it is saved all the same.
   try {
     const saved = await sendJob(item.job, item.source, quickFind);
+    if (saved.skipped) return;
     if (item.tabId) {
       const how = quickFind?.answer ? ` with ${aiName(quickFind.site)}'s find` : '';
       await toast(item.tabId, `${saved.created ? 'Saved to romva' : 'Updated on romva'}${how}: ${item.job.title}`);
@@ -634,23 +665,45 @@ async function flushStuck(why) {
   for (const item of gone) await saveWaiting(item, { site: item.ask.site, failed: why });
 }
 
-/** The AI's answer has the people list asked for (romva checks it fully). */
-function looksLikePeople(answer) {
+/** The answer's JSON object (from the first "{" to the last "}"), or null. */
+function answerObject(answer) {
   const text = String(answer || '');
   const start = text.indexOf('{');
   const end = text.lastIndexOf('}');
-  if (start < 0 || end <= start) return false;
+  if (start < 0 || end <= start) return null;
   try {
-    return Array.isArray(JSON.parse(text.slice(start, end + 1)).people);
+    const value = JSON.parse(text.slice(start, end + 1));
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
   } catch {
-    return /"people"\s*:\s*\[/.test(text);
+    return null;
   }
+}
+
+/**
+ * Gemini often answers `{ "answer_format": { …the answer… } }`, taking the name of the
+ * question's example for a wrapper (2026-12-14: most "not the JSON asked for" retries):
+ * the answer inside is the one asked for, so it is what goes on.
+ */
+function unwrapAnswer(answer) {
+  const value = answerObject(answer);
+  const inner = value?.answer_format;
+  if (!inner || typeof inner !== 'object' || Array.isArray(inner)) return answer;
+  const { answer_format: _wrapper, ...rest } = value;
+  return JSON.stringify({ ...rest, ...inner });
+}
+
+/** The AI's answer has the people list asked for (romva checks it fully). */
+function looksLikePeople(answer) {
+  const value = answerObject(answer);
+  if (value) return Array.isArray(value.people);
+  return /"people"\s*:\s*\[/.test(String(answer || ''));
 }
 
 /** The first waiting job: its AI (the lane's: its own, or the backup's) in a window that does not take the focus. */
 async function startPreSave(item, lane = 'main') {
   const site = laneSite(item, lane);
-  const made = await chrome.windows.create({ url: aiChatUrl(site), type: 'popup', width: 520, height: 720, left: windowLeft(site), top: 40, focused: false });
+  const nth = (await aiStatesOf(site)).length % 6;
+  const made = await chrome.windows.create({ url: aiChatUrl(site), type: 'popup', width: 520, height: 720, left: windowLeft(site, nth), top: windowTop(nth), focused: false });
   const tabId = made.tabs?.[0]?.id;
   if (!tabId) throw new Error('betaU could not open a window.');
   const level = item.ask.level === 'deep' ? 'deep' : 'light';
@@ -670,7 +723,7 @@ async function startPreSave(item, lane = 'main') {
 async function finishPreSave(state, { answer, error, unavailable }) {
   if (answer !== undefined && !looksLikePeople(answer) && state.attempt < 2) {
     await log('ai', `${aiName(state.site)}: the answer was not the JSON asked for. Asking once more.`);
-    const next = { ...state, attempt: 2 };
+    const next = { ...state, attempt: 2, askedAt: Date.now(), nudged: 0 };
     await setAiState(next);
     await chrome.tabs.update(state.tabId, { url: aiChatUrl(state.site) });
     askInTab(state.tabId, askTask(next, state.item.ask.retry || state.item.ask.question)).catch((e) =>
@@ -692,9 +745,53 @@ async function finishPreSave(state, { answer, error, unavailable }) {
 }
 
 /** The tab's answer (or why there is none), to romva. Not the JSON asked for: asked once more, in a new chat. */
-async function finishAiTask({ taskId, answer, error, unavailable = false }) {
+// 3.0.1: ai-ask and the ===END=== watcher can hand in the same answer: only the first goes to romva.
+// 3.0.2: one that has waited over a minute no longer holds the others back (a hand-in that hung
+// blocked the watcher's for good, and the window sat with its answer).
+const finishing = new Map();
+const FINISH_HOLD_MS = 60_000;
+async function finishAiTask(end) {
+  const since = finishing.get(end.taskId);
+  if (since && Date.now() - since < FINISH_HOLD_MS) return;
+  const mine = Date.now();
+  finishing.set(end.taskId, mine);
+  try {
+    return await finishAiTaskOnce(end);
+  } finally {
+    if (finishing.get(end.taskId) === mine) finishing.delete(end.taskId);
+  }
+}
+
+/**
+ * 3.0.2: the answer to romva, with a time limit and two more tries (2026-12-21: step 3's window sat with
+ * its ===END=== answer and nothing in the log). A 409 means romva has the search ended already
+ * (an earlier try got there): taken.
+ */
+const HANDIN_TIMEOUT_MS = 25_000;
+async function handIn(taskId, answer) {
+  let last = null;
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    const began = Date.now();
+    try {
+      const result = await api(`/api/upwork/ai-tasks/${taskId}/answer`, { method: 'POST', body: { answer }, timeoutMs: HANDIN_TIMEOUT_MS });
+      const took = Math.round((Date.now() - began) / 1000);
+      if (attempt > 1 || took >= 10) await log('info', `romva took the answer after ${took} s${attempt > 1 ? ` (try ${attempt})` : ''}.`);
+      return result;
+    } catch (error) {
+      if (error?.status === 409) return { done: true, status: 'already' };
+      if (error?.status && error.status < 500) throw error;
+      last = error?.name === 'TimeoutError' ? new Error(`romva did not answer in ${HANDIN_TIMEOUT_MS / 1000} s`) : error;
+      await log('error', `Handing the answer to romva: ${last.message}${attempt < 3 ? '; trying again' : ''}.`);
+      if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 3000));
+    }
+  }
+  throw last;
+}
+
+async function finishAiTaskOnce({ taskId, answer, error, unavailable = false }) {
   const state = await aiStateWhere((s) => s.taskId === taskId);
   if (!state) return;
+  if (answer !== undefined && state.kind !== 'proposal') answer = unwrapAnswer(answer);
   if (state.local) return finishPreSave(state, { answer, error, unavailable });
   if (answer === undefined) {
     // Signed out, or a "verify you are human" check: the window stays open to sign in there,
@@ -707,9 +804,10 @@ async function finishAiTask({ taskId, answer, error, unavailable = false }) {
     return;
   }
   try {
-    const result = await api(`/api/upwork/ai-tasks/${taskId}/answer`, { method: 'POST', body: { answer } });
+    const result = await handIn(taskId, answer);
     if (result && result.again && result.question) {
       await log('ai', `${aiName(state.site)}: ${state.kind === 'proposal' ? 'the answer had no proposal text' : 'the answer was not the JSON asked for'}. Asking once more.`);
+      await setAiState({ ...state, askedAt: Date.now(), nudged: 0 });
       await chrome.tabs.update(state.tabId, { url: aiChatUrl(state.site, state.webSearch !== false) });
       askInTab(state.tabId, askTask(state, result.question)).catch((e) =>
         finishAiTask({ taskId, error: `Could not work in the ${aiName(state.site)} window: ${e.message}` }),
@@ -749,7 +847,11 @@ async function takeNextTask() {
     if (paused.length) await flushStuck('The quick-find AI could not be used (signed out, or a check). Not asked.');
     // One that waited 30 minutes is saved without its AI.
     await flushPreSaves('Waited 30 minutes for the AI. Not asked.', PRESAVE_WAIT_MS);
-    const busy = new Set([...Object.keys(await aiStates()), ...paused]);
+    // 3.0.0: an AI is busy for the quick finds while one of them runs there (the user's own searches
+    // run beside it), and for romva's queue also when the user's searches fill its windows.
+    const states = Object.values(await aiStates());
+    const busy = new Set([...states.filter(isQuickFind).map((s) => s.site), ...paused]);
+    const full = Object.keys(AI_NAMES).filter((s) => states.filter((st) => st.site === s && !isQuickFind(st)).length >= MAX_WINDOWS);
     const { apiRuns = [] } = await session.get({ apiRuns: [] });
     let keyBusy = apiRuns.some((r) => r.backup);
     /** The lane free for this job now: its own AI's window first, else the backup (2.1.0). */
@@ -780,7 +882,7 @@ async function takeNextTask() {
     }
     // Then romva's own queue, for the AIs still free.
     for (let n = 0; n < Object.keys(AI_NAMES).length; n += 1) {
-      const skip = [...busy].join(',');
+      const skip = [...new Set([...busy, ...full])].join(',');
       const next = await api(`/api/upwork/ai-tasks/next${skip ? `?busy=${encodeURIComponent(skip)}` : ''}`).catch(() => null);
       // (An older romva gives the oldest search whatever its AI: it waits for the next look.)
       if (!next || !next.task || busy.has(next.task.site)) break;
@@ -813,6 +915,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return false;
     case 'betaU:ai-note':
       void log('ai', message.text);
+      return false;
+    case 'betaU:ai-end-line':
+      void endLineSeen(message);
       return false;
     case 'betaU:ai-task':
       // `auto` (1.8.3): Run all's later proposal steps, handed over by the page: a window that does not take the focus.
@@ -848,7 +953,13 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
         await endAiTask(state, null);
         await log('ai', `${aiName(state.site)}: the search was stopped on romva; its window is closed.`);
         ended = true;
+        continue;
       }
+      if (await endLineStuck(state)) {
+        ended = true;
+        continue;
+      }
+      await nudgeWindow(state);
       continue;
     }
     await endLate(state);
@@ -863,11 +974,151 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
  * apart later; then it ends (a waiting job: the other lane, or saved without the AI).
  */
 async function endLate(state) {
-  const now = await aiStateOf(state.site);
-  if (!now || now.taskId !== state.taskId) return;
-  const seen = now.tabId ? await windowSnapshot(now.tabId) : '';
+  const now = await aiStateById(state.taskId);
+  if (!now) return;
+  // 2.4.0: a whole answer already on the page (its end buttons never drawn) is taken, not lost.
+  // 2.9.6: a proposal step's too, when its ===END=== line is there (a long answer whose end was missed).
+  if (now.tabId) {
+    const proposal = now.kind === 'proposal';
+    // 3.0.4: a proposal's by lib/end-read.js (all frames, also from the page's text).
+    const reply = proposal ? (await readEndInTab(now.tabId))?.text || '' : unwrapAnswer(await lastReply(now.tabId));
+    if (proposal ? /===END===/.test(reply) : now.kind === 'linkedin' ? looksLikePeople(reply) : Boolean(answerObject(reply))) {
+      await log('ai', `${aiName(now.site)} at ${limitOf(now) / 60_000} minutes${now.local ? ` (${now.item?.job?.title || 'a job'})` : ''}: its whole answer was on the page; taken.`);
+      await finishAiTask({ taskId: now.taskId, answer: reply });
+      return;
+    }
+  }
+  let seen = now.tabId ? await windowSnapshot(now.tabId) : '';
+  // 3.0.4: how the page is built, so a page betaU cannot read shows ChatGPT's new names in the log.
+  if (seen && now.kind === 'proposal') {
+    const page = await readEndInTab(now.tabId, true);
+    if (page && page.diag) seen += `; page: ${page.diag}`;
+  }
   if (seen) await log('ai', `${aiName(now.site)} at ${limitOf(now) / 60_000} minutes${now.local ? ` (${now.item?.job?.title || 'a job'})` : ''}: ${seen}`);
   await endAiTask(now, `${aiName(now.site)} did not answer in ${limitOf(now) / 60_000} minutes.`);
+}
+
+/**
+ * 3.0.4: a window's ===END=== answer as lib/end-read.js finds it, from every frame:
+ * { text, how, stop, complete, diag, sends, shown }, or null when the page cannot be read.
+ */
+async function readEndInTab(tabId, withDiag = false) {
+  try {
+    await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: ['lib/end-read.js'] });
+    const frames = await chrome.scripting.executeScript({
+      target: { tabId, allFrames: true },
+      args: [withDiag],
+      func: (diag) => {
+        const read = window.__betaUEndRead ? window.__betaUEndRead(diag) : { text: '', stop: false, how: '', diag: '' };
+        return { ...read, sends: Number(document.documentElement.getAttribute('data-betau-end-sent') || 0), shown: document.visibilityState };
+      },
+    });
+    const results = frames.map((f) => f && f.result).filter(Boolean);
+    const page = results.find((r) => /===END===/.test(r.text)) || results[0] || null;
+    if (page) {
+      page.sends = results.reduce((n, r) => n + (r.sends || 0), 0);
+      if (withDiag) page.diag = results.map((r) => r.diag).filter(Boolean).join(' | ');
+    }
+    return page;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 3.0.2, every minute: a proposal step whose ===END=== answer is on the page and the same as a minute
+ * ago is taken by betaU itself (the window's own hand-ins did not get through). The log says how many
+ * times the window had sent it, which tells a lost message from a missed end.
+ */
+async function endLineStuck(state) {
+  if (state.kind !== 'proposal' || !state.tabId) return false;
+  const page = await readEndInTab(state.tabId);
+  // 3.0.4: a Stop button no longer holds it back: the ===END=== line is the answer's last, and the
+  // text has to stay the same a whole minute (2026-12-21: the signed-in page showed a Stop for 10 minutes).
+  if (!page || !/===END===/.test(page.text)) return false;
+  const mark = `${page.text.length}:${page.text.slice(-200)}`;
+  const now = await aiStateById(state.taskId);
+  if (!now) return false;
+  if (now.endMark !== mark) {
+    await setAiState({ ...now, endMark: mark });
+    return false;
+  }
+  const since = finishing.get(state.taskId);
+  const handing = since ? `, a hand-in started ${Math.round((Date.now() - since) / 1000)} s ago` : '';
+  await log(
+    'ai',
+    `${aiName(state.site)}: proposal step ${state.step ?? '?'} sat a minute with its ===END=== answer (page ${page.shown}, the window sent it ${page.sends} time(s)${handing}${page.stop ? ', a Stop button showed' : ''}, read from the ${page.how}${page.diag ? `; page: ${page.diag}` : ''}); taken now.`,
+  );
+  finishing.delete(state.taskId);
+  await finishAiTask({ taskId: state.taskId, answer: page.text });
+  return true;
+}
+
+/** The AI's last answer as the page shows it (a code block's JSON first; `whole`: all its text), '' when none. */
+async function lastReply(tabId, whole = false) {
+  try {
+    const [{ result } = {}] = await chrome.scripting.executeScript({
+      target: { tabId },
+      args: [whole],
+      func: (all) => {
+        const replies = document.querySelectorAll('model-response, [data-message-author-role="assistant"], [data-message-role="assistant"], [data-message-role="assistant"] [data-assistant-markdown-root], [data-testid="assistant-message"], .font-claude-response, .ds-markdown');
+        const last = replies[replies.length - 1];
+        if (!last) return '';
+        if (all) return last.innerText || '';
+        const block = Array.from(last.querySelectorAll('pre')).map((p) => p.innerText || '').reverse().find((t) => t.includes('{') && t.includes('}'));
+        return block || last.innerText || '';
+      },
+    });
+    return String(result || '');
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Every minute while an AI is asked (2.4.0): the hidden page is pumped (lib/ai-render-shim.js),
+ * and a question still in its box a minute after it was typed (Gemini, 2026-12-14: "0 question(s)
+ * sent … the box still holds 9086 characters") is sent again, twice at most.
+ */
+async function nudgeWindow(state) {
+  if (!state.tabId) return;
+  const age = Date.now() - (state.askedAt || state.startedAt);
+  let did = null;
+  try {
+    const [{ result } = {}] = await chrome.scripting.executeScript({
+      target: { tabId: state.tabId },
+      args: [age >= 60_000 && (state.nudged || 0) < 2],
+      func: (mayResend) => {
+        document.dispatchEvent(new Event('betau-render-pump'));
+        if (!mayResend) return null;
+        const asked = document.querySelectorAll('user-query, [data-message-author-role="user"], [data-message-role="user"], [data-testid="user-message"]').length;
+        const box = document.querySelector('rich-textarea [contenteditable="true"], #prompt-textarea, div.ProseMirror[contenteditable="true"], [contenteditable="true"][role="textbox"], textarea');
+        const held = box ? String(box.value ?? box.innerText ?? '').trim().length : 0;
+        if (asked || held < 200) return null;
+        const send = Array.from(
+          document.querySelectorAll(
+            'button[data-testid="send-button"], #composer-submit-button, button[aria-label="Send message"], button[aria-label="Send Message"], button[aria-label="Send prompt"], button[aria-label="Send"], button[data-testid="chat-submit"]',
+          ),
+        ).find((b) => !b.disabled && b.getAttribute('aria-disabled') !== 'true');
+        if (send) {
+          send.click();
+          return `pressed Send (${held} characters were still in its box)`;
+        }
+        box.focus();
+        for (const type of ['keydown', 'keypress', 'keyup']) {
+          box.dispatchEvent(new KeyboardEvent(type, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+        }
+        return `pressed Enter (${held} characters were still in its box)`;
+      },
+    });
+    did = result || null;
+  } catch {
+    return;
+  }
+  if (!did) return;
+  const now = await aiStateById(state.taskId);
+  if (now) await setAiState({ ...now, nudged: (now.nudged || 0) + 1 });
+  await log('ai', `${aiName(state.site)}: the question had not gone; ${did}.`);
 }
 
 /** One line on what the AI's window shows now. */
@@ -877,15 +1128,21 @@ async function windowSnapshot(tabId) {
       target: { tabId },
       func: () => {
         const flat = (text) => String(text || '').replace(/\s+/g, ' ').trim();
-        const replies = document.querySelectorAll('model-response, [data-message-author-role="assistant"], [data-testid="assistant-message"], .font-claude-response, .ds-markdown');
-        const asked = document.querySelectorAll('user-query, [data-message-author-role="user"], [data-testid="user-message"]');
+        const replies = document.querySelectorAll('model-response, [data-message-author-role="assistant"], [data-message-role="assistant"], [data-message-role="assistant"] [data-assistant-markdown-root], [data-testid="assistant-message"], .font-claude-response, .ds-markdown');
+        const asked = document.querySelectorAll('user-query, [data-message-author-role="user"], [data-message-role="user"], [data-testid="user-message"]');
         const last = replies[replies.length - 1];
         const box = document.querySelector('rich-textarea [contenteditable="true"], #prompt-textarea, [contenteditable="true"][role="textbox"], div.ProseMirror[contenteditable="true"], textarea');
         const boxText = box ? flat(box.value ?? box.innerText) : '';
         const label = (b) => `${b.getAttribute('aria-label') || ''} ${b.getAttribute('data-testid') || ''}`;
-        const stop = Array.from(document.querySelectorAll('button')).some((b) => /\bstop\b/i.test(label(b)));
-        const ended = last ? Array.from(last.querySelectorAll('button')).some((b) => /^(copy|redo|good response|bad response|show more options)\b/i.test(label(b).trim())) : false;
-        return { shown: document.visibilityState, focused: document.hasFocus(), path: location.pathname, asked: asked.length, replies: replies.length, last: flat(last?.innerText).slice(0, 160), box: boxText.length, stop, ended };
+        const stop = Array.from(document.querySelectorAll('button')).some((b) => {
+          const icon = b.querySelector('[data-composer-stop-icon]');
+          if (icon) return !icon.hidden;
+          if (b.hasAttribute('data-stop-label')) return b.getAttribute('aria-label') === b.getAttribute('data-stop-label');
+          return /\bstop\b/i.test(label(b));
+        });
+        const ended = last ? last.closest('[data-message-role="assistant"]')?.hasAttribute('data-message-complete') || Array.from((last.closest('[data-message-role="assistant"]') || last).querySelectorAll('button')).some((b) => /^(copy|redo|good response|bad response|show more options)\b/i.test(label(b).trim())) : false;
+        const answers = new Set(Array.from(replies).map((r) => r.closest('[data-message-role]') || r)).size;
+        return { shown: document.visibilityState, focused: document.hasFocus(), path: location.pathname, asked: asked.length, replies: answers, last: flat(last?.innerText).slice(0, 160), box: boxText.length, stop, ended };
       },
     });
     if (!result) return '';
@@ -904,7 +1161,7 @@ async function windowSnapshot(tabId) {
 /** romva's search has ended without betaU (the user pressed Stop): romva answers 409 (or 404: gone). */
 async function stoppedOnRomva(state) {
   try {
-    await api(`/api/upwork/ai-tasks/${encodeURIComponent(state.taskId)}?peek=1`);
+    await api(`/api/upwork/ai-tasks/${encodeURIComponent(state.taskId)}?peek=1`, { timeoutMs: 20_000 });
     return false;
   } catch (error) {
     return error?.status === 409 || error?.status === 404;

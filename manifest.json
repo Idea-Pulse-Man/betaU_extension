@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "betaU",
-  "version": "2.3.1",
-  "description": "romva.space Upwork scraper: saves Upwork jobs (title, description, pay, client) to your romva account, one at a time or by watching a search page; asks an AI in a new window for a search you start on romva, and for romva's quick find after each saved job.",
+  "version": "3.1.0",
+  "description": "romva.space Upwork scraper: saves Upwork jobs (title, description, pay, client) to your romva account, one at a time or by watching a search page; asks an AI in a new window for a search you start on romva, and for romva's quick find after each saved job; sends a proposal email you apply with on romva from the Gmail or Outlook signed in in this Chrome.",
   "permissions": [
     "webRequest",
     "alarms",
@@ -12,6 +12,7 @@
   ],
   "host_permissions": [
     "https://www.upwork.com/*",
+    "https://*.upwork.com/*",
     "https://romva.space/*",
     "https://www.romva.space/*",
     "http://localhost/*",
@@ -21,7 +22,12 @@
     "https://claude.ai/*",
     "https://gemini.google.com/*",
     "https://chat.deepseek.com/*",
-    "https://grok.com/*"
+    "https://grok.com/*",
+    "https://mail.google.com/*",
+    "https://outlook.live.com/*",
+    "https://outlook.office.com/*",
+    "https://outlook.office365.com/*",
+    "https://outlook.cloud.microsoft/*"
   ],
   "background": {
     "service_worker": "background.js"
@@ -50,6 +56,21 @@
         "content.css"
       ],
       "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://chatgpt.com/*",
+        "https://chat.openai.com/*",
+        "https://claude.ai/*",
+        "https://gemini.google.com/*",
+        "https://chat.deepseek.com/*",
+        "https://grok.com/*"
+      ],
+      "js": [
+        "lib/ai-render-shim.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
     },
     {
       "matches": [
