@@ -362,6 +362,30 @@ Logo design`);
     { title: 'Market research on cross-border e-commerce sellers', dates: 'Nov 2022 - Jan 2025', freelancer: 'Peiting L.', rating: '4.5', review: 'Allan is such a fantastic client to work with.' },
   ]);
   const text = P.freelancerReviewsText(a);
+  // 3.1.3: both reviews of each past job, marked apart.
+  const both = P.pastJobsForRomva(P.pastJobs(`Client's recent history (3)
+App setup
+Rating is 5 out of 5.
+5.0 Working with Dana was a pleasure.
+To freelancer: Ivo M.
+Rating is 4 out of 5.
+4.0 Ivo was careful, a bit slow.
+Jun 2024 - May 2025
+Billed: $554.24
+Logo for a bakery
+No feedback given
+To freelancer: Tom R. 5.0 Lovely logo, thanks Tom.
+Feb 2024 - Mar 2024
+Billed: $90.00
+Banner
+No feedback given
+To freelancer: Lea P.No feedback given
+Jan 2024 - Jan 2024
+Billed: $20.00`));
+  assert.deepEqual(both, [
+    { title: 'App setup', dates: 'Jun 2024 - May 2025', freelancer: 'Ivo M.', byFreelancer: { rating: 5, review: 'Working with Dana was a pleasure.' }, byClient: { rating: 4, review: 'Ivo was careful, a bit slow.' } },
+    { title: 'Logo for a bakery', dates: 'Feb 2024 - Mar 2024', freelancer: 'Tom R.', byFreelancer: null, byClient: { rating: 5, review: 'Lovely logo, thanks Tom.' } },
+  ]);
   assert.ok(text.startsWith('Freelancers’ reviews of the client (3)'));
   assert.ok(text.includes('Ecommerce website content and testing · Jun 2024 - May 2025\nFrom Junaise B. · Rating 5 of 5\nAllan is one of the best clients'));
   // The client's own reviews of their freelancers are never in it.

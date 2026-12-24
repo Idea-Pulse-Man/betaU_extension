@@ -446,10 +446,10 @@ async function readJob(tabId, hint = null) {
   const job = P.merge(stateForThis, fromPage?.dom, fromPage?.text);
   job.upworkId = id || job.upworkId;
   job.url = job.upworkId ? P.jobUrl(job.upworkId) : tab.url;
-  // The client's box and reviews as shown: for the quick find's question, not kept by romva.
+  // The client's box and reviews as shown: for the quick find's question, and (pastJobs, 3.1.3) for romva to keep.
   const context = fromPage?.context;
   if (context && (context.about || context.reviews || context.freelancerReviews || context.history))
-    job.context = { about: context.about || null, reviews: context.reviews || null, freelancerReviews: context.freelancerReviews || null, history: context.history || null };
+    job.context = { about: context.about || null, reviews: context.reviews || null, freelancerReviews: context.freelancerReviews || null, history: context.history || null, pastJobs: context.pastJobs || null };
   // For the filters only (1.6.0), never sent to romva: Upwork's own data where it has it, else what the page shows.
   const shown = Object.fromEntries(Object.entries(fromPage?.extras || {}).filter(([, v]) => v !== undefined));
   job.extras = stateForThis ? { ...shown, ...stateExtras } : shown;

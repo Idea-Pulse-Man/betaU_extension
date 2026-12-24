@@ -417,6 +417,11 @@ test("the API's history: Copy reviews gets the freelancers' reviews of the clien
     'Freelancers’ reviews of the client (2)\n\nTheme tweak · Mar 2025 - Apr 2025\nFrom Sam K. · Rating 5 of 5\nThanks Dana, great to work with!\n\nApp setup\nFrom Ivo M.\nWorking with Dana was a pleasure.',
   );
   assert.ok(!/quick and careful/.test(d.context.freelancerReviews));
+  // 3.1.3: both reviews, marked apart.
+  assert.deepEqual(d.context.pastJobs[0], {
+    title: 'Theme tweak', dates: 'Mar 2025 - Apr 2025', freelancer: 'Sam K.',
+    byFreelancer: { rating: 5, review: 'Thanks Dana, great to work with!' }, byClient: { rating: 5, review: 'Sam was quick and careful.' },
+  });
   // No freelancer wrote one: nothing to copy.
   const none = structuredClone(HISTORY);
   for (const item of none.data.clientWorkHistory.items) delete item.feedbackToClient;

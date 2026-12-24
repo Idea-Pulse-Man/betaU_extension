@@ -210,8 +210,8 @@ async function readJobFromApi(tabId, entry) {
   const job = P.merge(d.job, card);
   job.upworkId = entry.id;
   job.url = P.jobUrl(entry.id);
-  if (d.context.about || d.context.reviews || d.context.freelancerReviews || d.context.historyItems?.length)
-    job.context = { about: d.context.about, reviews: d.context.reviews, freelancerReviews: d.context.freelancerReviews || null, historyItems: d.context.historyItems?.length ? d.context.historyItems : null };
+  if (d.context.about || d.context.reviews || d.context.freelancerReviews || d.context.historyItems?.length || d.context.pastJobs)
+    job.context = { about: d.context.about, reviews: d.context.reviews, freelancerReviews: d.context.freelancerReviews || null, historyItems: d.context.historyItems?.length ? d.context.historyItems : null, pastJobs: d.context.pastJobs || null };
   job.extras = { ...(card.extras || {}), ...d.extras };
   const hadReviews = Number(d.job.clientReviews ?? card.clientReviews) > 0;
   return { job, reviewsMissing: hadReviews && !d.reviews };

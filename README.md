@@ -149,6 +149,8 @@ betaU saves a job in this order:
    (the freelancers' reviews of the client only: the "To freelancer:" part is left out, 1.5.1). The freelancers' reviews of
    the client are also sent apart, one per job with its dates, freelancer and rating, as `context.freelancerReviews`, for
    romva's "Copy reviews" (2.3.1; 2.2.0–2.3.0 sent the client's own "To freelancer:" reviews there, the wrong way round).
+   Each past job with both reviews and ratings, marked apart (`byFreelancer`, `byClient`), goes as `context.pastJobs`
+   (3.1.3): romva keeps them on the client, for the two copy buttons and the client analysis, never for finding a contact.
    It also sends Upwork's own id of the client's account (`clientUpworkId`, 2.3.0), so romva knows the client again.
    A client romva knows from another job of theirs is never asked about again: `why: 'known'` (people found then) or
    `'nobody'` (nobody found then: a watch skips the job when its page names nobody) — the job is saved at once and romva

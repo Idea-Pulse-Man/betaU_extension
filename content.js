@@ -212,6 +212,8 @@
       // 2.3.1: the freelancers' reviews of the client, kept for romva's "Copy reviews".
       freelancerReviews: P.freelancerReviewsText(P.freelancerReviews(own).length ? P.freelancerReviews(own) : P.freelancerReviews(body)),
       history: P.rawHistory(own) || P.rawHistory(body),
+      // 3.1.3: each past job with both reviews (freelancer → client, client → freelancer), for romva to keep.
+      pastJobs: P.pastJobsForRomva(P.pastJobs(own)) || P.pastJobsForRomva(P.pastJobs(body)),
     };
     // For betaU's filters only (never sent): qualifications, screening questions, attachments, featured.
     return { upworkId: v.id, panel: v.panel, dom: readDom(root, v.panel), text: visible, context, extras: P.extras(own) };
