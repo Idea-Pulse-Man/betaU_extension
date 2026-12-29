@@ -6,7 +6,31 @@
 'use strict';
 
 const $ = (id) => document.getElementById(id);
-const send = (message) => chrome.runtime.sendMessage(message);
+/**
+ * A message to betaU's worker, never thrown (3.1.5): Chrome stops and starts the worker as it likes.
+ * Not there yet ("Receiving end does not exist"): the message was not taken, so it is sent again.
+ * Stopped before it answered: only the status is asked again; anything else may have been done already.
+ */
+async function send(message) {
+  for (let tries = 0; ; tries += 1) {
+    try {
+      return await chrome.runtime.sendMessage(message);
+    } catch (error) {
+      const notTaken = /Receiving end does not exist/i.test(error.message);
+      if (tries < 2 && (notTaken || message.type === 'betaU:status')) {
+        await new Promise((resolve) => setTimeout(resolve, tries ? 1000 : 300));
+        continue;
+      }
+      return { ok: false, error: notTaken ? 'betaU is starting again. Try again in a few seconds.' : 'Chrome restarted betaU before it answered. Look whether it was done, then try again.' };
+    }
+  }
+}
+/** A button's message whose answer is not shown: only a failure is said. */
+async function act(message) {
+  const result = await send(message);
+  if (result?.ok === false && result.error) alert(result.error);
+  return result;
+}
 const FIELD_NAMES = {
   title: 'title', description: 'description', category: 'category', skills: 'skills', experienceLevel: 'experience',
   duration: 'duration', workload: 'hours', locationLimit: 'location', postedAt: 'posted', payType: 'pay type',
@@ -197,10 +221,24 @@ function rulesEditor(r, onChange) {
 /** Which cards' rules are open (kept across the redraw every few seconds). */
 const openRules = new Set();
 
+/** Status questions in a row with no answer. */
+let missed = 0;
+
 async function render() {
   // Typing a number in a rules box: the redraw waits, so the box keeps what is typed.
   if (document.activeElement?.matches?.('#main input[type="number"]')) return;
-  status = await send({ type: 'betaU:status' });
+  const fresh = await send({ type: 'betaU:status' });
+  // No answer (3.1.5): the screen stays as it is, not the sign-in form; the next redraw asks again.
+  if (!fresh || fresh.ok === false) {
+    missed += 1;
+    if (missed > 1) {
+      $('today').textContent = 'betaU is starting again…';
+      $('today').hidden = false;
+    }
+    return;
+  }
+  missed = 0;
+  status = fresh;
   $('version').textContent = `v${chrome.runtime.getManifest().version}`;
   if (!status?.user) return showSignIn(status?.authError);
 
@@ -255,7 +293,7 @@ function drawWatches(watches) {
       rules.addEventListener('toggle', () => (rules.open ? openRules.add(w.tabId) : openRules.delete(w.tabId)));
       const stop = el('button', { class: 'ghost small danger', onclick: async () => {
         stop.disabled = true;
-        await send({ type: 'betaU:watch-stop', tabId: w.tabId });
+        await act({ type: 'betaU:watch-stop', tabId: w.tabId });
         await render();
       } }, 'Stop');
       return el(
@@ -345,7 +383,7 @@ function drawRestoring(rows) {
       const forget = el('button', { class: 'ghost small danger', title: 'Do not bring this watch back' }, 'Forget');
       forget.addEventListener('click', async () => {
         forget.disabled = true;
-        await send({ type: 'betaU:keep-forget', id: k.id });
+        await act({ type: 'betaU:keep-forget', id: k.id });
         await render();
       });
       const when = k.opening ? 'opening it now…' : k.signedOut ? 'waiting for you to sign in to Upwork' : k.retryAt ? `next try ${inMinutes(k.retryAt)}` : 'soon';
@@ -388,7 +426,7 @@ async function saveApiUrl() {
   }
   say.classList.remove('bad');
   if (url !== status.settings?.apiWatchUrl) {
-    await send({ type: 'betaU:settings', settings: { apiWatchUrl: url } });
+    if ((await act({ type: 'betaU:settings', settings: { apiWatchUrl: url } }))?.ok === false) return false;
     say.textContent = 'Saved.';
     await render();
   }
@@ -457,7 +495,7 @@ function drawWaiting(rows) {
       remove.addEventListener('click', async () => {
         remove.disabled = true;
         remove.textContent = 'Removing…';
-        await send({ type: 'betaU:waiting-remove', kind: row.kind, id: row.id });
+        await act({ type: 'betaU:waiting-remove', kind: row.kind, id: row.id });
         await render();
       });
       return el(
@@ -492,7 +530,7 @@ function drawDefaults(s) {
   $('defaults-say').textContent = rulesSay(s);
   $('defaults-rules').replaceChildren(
     rulesEditor(s, async (changes) => {
-      await send({ type: 'betaU:settings', settings: changes });
+      await act({ type: 'betaU:settings', settings: changes });
       await render();
     }),
   );
@@ -504,7 +542,7 @@ function drawDefaults(s) {
       const out = {};
       if ('reloadMinutes' in changes) out.apiReloadMinutes = changes.reloadMinutes;
       if ('openGapSeconds' in changes) out.apiOpenGapSeconds = changes.openGapSeconds;
-      await send({ type: 'betaU:settings', settings: out });
+      await act({ type: 'betaU:settings', settings: out });
       await render();
     }),
   );
@@ -797,11 +835,11 @@ $('api-test-btn').addEventListener('click', async () => {
 
 $('api-url').addEventListener('change', () => void saveApiUrl());
 $('keep-watching').addEventListener('change', async (e) => {
-  await send({ type: 'betaU:settings', settings: { keepWatching: e.target.checked } });
+  await act({ type: 'betaU:settings', settings: { keepWatching: e.target.checked } });
   await render();
 });
 $('api-url-reset').addEventListener('click', async () => {
-  await send({ type: 'betaU:settings', settings: { apiWatchUrl: null } });
+  await act({ type: 'betaU:settings', settings: { apiWatchUrl: null } });
   $('api-url-say').textContent = '';
   await render();
 });
@@ -825,32 +863,33 @@ $('open-search').addEventListener('click', async () => {
 });
 $('stop-all').addEventListener('click', async () => {
   if (!confirm('Stop watching every page?')) return;
-  await send({ type: 'betaU:watch-stop' });
+  await act({ type: 'betaU:watch-stop' });
   await render();
 });
 $('signout').addEventListener('click', async () => {
-  await send({ type: 'betaU:sign-out' });
+  await act({ type: 'betaU:sign-out' });
   await render();
 });
 $('clear-log').addEventListener('click', async () => {
   if (view.tab === 'jobs') {
     if (!confirm('Clear the Jobs list? The jobs stay seen and saved; only this list is emptied.')) return;
-    await send({ type: 'betaU:clear-board' });
+    await act({ type: 'betaU:clear-board' });
   } else {
-    await send({ type: 'betaU:clear-log' });
+    await act({ type: 'betaU:clear-log' });
   }
   await render();
   drawActivity(true);
 });
 $('forget-seen').addEventListener('click', async () => {
   if (!confirm('Forget the jobs this Chrome has seen? Jobs you deleted on romva may be saved again.')) return;
-  const result = await send({ type: 'betaU:forget-seen' });
+  const result = await act({ type: 'betaU:forget-seen' });
+  if (result?.ok === false) return;
   alert(`Done. ${result?.known ?? 0} jobs already on romva will still be skipped.`);
 });
 
 render();
 setInterval(() => {
-  if (!$('main').hidden) void render();
+  if (!status || !$('main').hidden) void render();
 }, 3000);
 
 // The dashboard stays open: the Upwork pages and tabs follow Chrome's right away.

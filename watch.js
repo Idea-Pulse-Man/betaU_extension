@@ -230,7 +230,7 @@ function tellPage(tabId, watching) {
 /** romva hears from the watch: every minute while any page is watched, and when the watch stops. Unreachable: the next minute tries again. */
 async function watchBeat(watching, reason = null, byUser = false) {
   try {
-    await api('/api/upwork/watch', { method: 'POST', body: { watching, ...(reason ? { reason } : {}), ...(byUser ? { byUser: true } : {}) } });
+    await api('/api/upwork/watch', { method: 'POST', body: { watching, ...(reason ? { reason } : {}), ...(byUser ? { byUser: true } : {}) }, timeoutMs: 25_000 });
   } catch {
     // romva unreachable, or signed out (romva says so itself then).
   }

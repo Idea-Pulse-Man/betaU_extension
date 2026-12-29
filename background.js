@@ -260,9 +260,9 @@ async function newerBetaU() {
   return latestBetaU && newerVersion(latestBetaU, chrome.runtime.getManifest().version) ? latestBetaU : null;
 }
 
-async function request(server, token, path, { method = 'GET', body, timeoutMs = 0 } = {}) {
+async function request(server, token, path, { method = 'GET', body, timeoutMs = method === 'GET' ? 25_000 : 0 } = {}) {
   const copy = await copyOf();
-  // 3.0.2: a call that may not wait for ever (Chrome stops betaU's worker when an answer takes over 30 s).
+  // 3.0.2: a call that may not wait for ever (Chrome stops betaU's worker when an answer takes over 30 s). 3.1.5: every read.
   const signal = timeoutMs ? AbortSignal.timeout(timeoutMs) : undefined;
   const res = await fetch(`${server}${path}`, {
     method,

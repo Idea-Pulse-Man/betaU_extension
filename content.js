@@ -373,6 +373,8 @@
     try {
       const result = await talk({ type: 'betaU:watch-toggle' });
       if (result && typeof result.watching === 'boolean') setWatched(result.watching);
+    } catch {
+      toast('Chrome restarted betaU. Try again.', true);
     } finally {
       if (button) button.disabled = false;
     }
@@ -389,6 +391,8 @@
     button.classList.add('betaU-saving');
     try {
       await talk({ type: 'betaU:save' });
+    } catch {
+      toast('Chrome restarted betaU before it answered. Try again if the job is not on romva.', true);
     } finally {
       if (button) {
         button.disabled = false;
@@ -534,7 +538,7 @@
       const reviewsDrawn = /recent history/i.test(text(document.body));
       if ((drawnAt && (reviewsDrawn || Date.now() - drawnAt > 4000)) || Date.now() - started > 25_000) {
         readySent = href;
-        void talk({ type: 'betaU:job-ready' });
+        talk({ type: 'betaU:job-ready' }).catch(() => undefined);
         return;
       }
       setTimeout(tick, 500);
@@ -547,7 +551,7 @@
     if (view().kind !== 'list') return;
     clearTimeout(cardsTimer);
     cardsTimer = setTimeout(() => {
-      void talk({ type: 'betaU:cards-changed', cards: cards() });
+      talk({ type: 'betaU:cards-changed', cards: cards() }).catch(() => undefined);
     }, 2000);
   });
 
