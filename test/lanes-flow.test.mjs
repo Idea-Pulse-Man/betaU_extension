@@ -36,7 +36,7 @@ function area() {
   };
 }
 
-function worker({ backup, answerFails = 0 }) {
+function worker({ backup, answerFails = 0, sentTo = null }) {
   const listeners = {};
   const calls = [];
   const windows = [];
@@ -74,6 +74,8 @@ function worker({ backup, answerFails = 0 }) {
     tabs: { get: async (id) => ({ id, status: 'complete' }), query: async () => [] },
     scripting: {
       executeScript: async ({ target, func, args, files }) => {
+        // The AI's site sent its window to a page betaU may not work in.
+        if (sentTo && windows.find((x) => x.tabId === target.tabId)?.url.includes('gemini')) throw new Error(`Cannot access contents of url "${sentTo}". Extension manifest must request permission to access this host.`);
         if (files) return [{ result: undefined }];
         if (args && args[0] && args[0].message) asked.push({ tabId: target.tabId, task: args[0] });
         // The window's snapshot when 5 minutes are up.
@@ -196,6 +198,20 @@ test('a job Gemini did not answer in 5 minutes goes to the backup (not saved wit
   assert.ok(log.includes('Gemini did not answer about Job ~11: asking ChatGPT (backup) instead.'), log.join('\n'));
   await answer(w, '~11');
   assert.deepEqual(w.saved.map((s) => [s.id, s.quickFind?.site, Boolean(s.quickFind?.answer)]), [['~11', 'chatgpt', true]]);
+});
+
+test('3.1.4: a Google account that may not use Gemini: one window, the backup takes the jobs, Gemini waits', async () => {
+  const w = worker({ backup: { site: 'chatgpt', via: 'window', level: 'light', choice: {} }, sentTo: 'https://myaccount.google.com/restrictions/280?continue=https://gemini.google.com/app' });
+  await settle();
+  for (const id of ['~15', '~16']) await w.ctx.saveJob(job(id, { clientName: null }), 'watch');
+  await settle();
+  const gemini = w.windows.filter((x) => x.url.includes('gemini'));
+  assert.deepEqual(gemini.map((x) => x.closed), [true]);
+  assert.deepEqual(await asking(w), { chatgpt: '~16:backup' });
+  assert.deepEqual(await line(w), ['~15']);
+  assert.deepEqual(w.saved, []);
+  const log = (await w.local.get({ log: [] })).log.map((e) => e.text);
+  assert.ok(log.some((t) => /^Gemini: Google does not let this Chrome’s Google account use Gemini .*Sign in to Gemini with another/.test(t)), log.join('\n'));
 });
 
 test('a job saved by hand goes ahead of the watch’s jobs in the line', async () => {

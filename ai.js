@@ -147,8 +147,42 @@ function tabLoaded(tabId, ms = 60_000) {
   });
 }
 
+/**
+ * 3.1.4 (log of 12-29: 160 windows in four days, each job saved or skipped without its AI): the AI's site
+ * sent the window to its sign-in or account pages, where betaU may not work. Google does it to an account that
+ * may not use Gemini (myaccount.google.com/restrictions/…). The AI cannot be used, as when signed out: it waits
+ * 30 minutes, the backup takes the jobs, and romva's Telegram alert says it ("sign in"). Null: some other error.
+ */
+function sentAway(site, error, url) {
+  const at = /Cannot access contents of (?:the )?(?:url|page)[^"]*"([^"]+)"/i.exec(error?.message || '')?.[1] || url || '';
+  let host = '';
+  try {
+    host = new URL(at).hostname;
+  } catch {
+    return null;
+  }
+  if (!/^(?:my)?accounts?\.google\.com$|^auth\.openai\.com$|^accounts\.x\.ai$/.test(host)) return null;
+  const name = aiName(site);
+  if (/\/restrictions\//.test(at)) {
+    return { blocked: true, reason: `Google does not let this Chrome’s Google account use ${name} (its “restrictions” page). Sign in to ${name} with another Google account, or choose another AI on romva.` };
+  }
+  return { blocked: false, reason: `${name} is not signed in: its window went to ${host}. Sign in there.` };
+}
+
 /** Types the question in the tab's AI and waits for the whole answer (it comes back as a message). */
 async function askInTab(tabId, task) {
+  try {
+    await putInTab(tabId, task);
+  } catch (error) {
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    const away = sentAway(task.site, error, tab?.url);
+    if (!away) throw error;
+    // A blocked account's window closes (nothing to do in it); a sign-in page stays open to sign in.
+    await finishAiTask({ taskId: task.id, error: away.reason, unavailable: true, closeWindow: away.blocked });
+  }
+}
+
+async function putInTab(tabId, task) {
   await tabLoaded(tabId);
   // 2.4.0: the page is marked as betaU's, so lib/ai-render-shim.js keeps it drawing while hidden.
   await chrome.scripting.executeScript({
@@ -720,7 +754,7 @@ async function startPreSave(item, lane = 'main') {
 }
 
 /** A waiting job's answer: not the JSON asked for, asked once more in a new chat; then the job is saved. */
-async function finishPreSave(state, { answer, error, unavailable }) {
+async function finishPreSave(state, { answer, error, unavailable, closeWindow = false }) {
   if (answer !== undefined && !looksLikePeople(answer) && state.attempt < 2) {
     await log('ai', `${aiName(state.site)}: the answer was not the JSON asked for. Asking once more.`);
     const next = { ...state, attempt: 2, askedAt: Date.now(), nudged: 0 };
@@ -735,7 +769,7 @@ async function finishPreSave(state, { answer, error, unavailable }) {
     // Signed out, or a "verify you are human" check: the window stays open to sign in there,
     // quick finds wait 30 minutes, and the jobs waiting are saved now without it.
     if (unavailable) await pauseAi(state.site, PAUSE_MS);
-    await endAiTask(state, error || 'The AI did not answer.', { keepWindow: unavailable });
+    await endAiTask(state, error || 'The AI did not answer.', { keepWindow: unavailable && !closeWindow });
     if (unavailable) await flushStuck(`${aiName(state.site)} could not be used (signed out, or a check). Not asked.`);
   } else {
     await pauseAi(state.site, 0);
@@ -788,11 +822,11 @@ async function handIn(taskId, answer) {
   throw last;
 }
 
-async function finishAiTaskOnce({ taskId, answer, error, unavailable = false }) {
+async function finishAiTaskOnce({ taskId, answer, error, unavailable = false, closeWindow = false }) {
   const state = await aiStateWhere((s) => s.taskId === taskId);
   if (!state) return;
   if (answer !== undefined && state.kind !== 'proposal') answer = unwrapAnswer(answer);
-  if (state.local) return finishPreSave(state, { answer, error, unavailable });
+  if (state.local) return finishPreSave(state, { answer, error, unavailable, closeWindow });
   if (answer === undefined) {
     // Signed out, or a "verify you are human" check: the window stays open to sign in there,
     // and that AI's quick finds wait 30 minutes (romva sends the Telegram alert once).
@@ -800,7 +834,7 @@ async function finishAiTaskOnce({ taskId, answer, error, unavailable = false }) 
       await pauseAi(state.site, PAUSE_MS);
       if (state.auto) await log('ai', `Quick finds wait 30 minutes: ${aiName(state.site)} could not be used.`);
     }
-    await endAiTask(state, error || 'The AI did not answer.', { keepWindow: unavailable });
+    await endAiTask(state, error || 'The AI did not answer.', { keepWindow: unavailable && !closeWindow });
     return;
   }
   try {
